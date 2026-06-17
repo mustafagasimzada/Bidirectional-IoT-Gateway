@@ -54,16 +54,17 @@ MODEL_PATH_BY_DIRECTION = {
     "outbound": "models/random_forest_outbound_live.joblib",
 }
 
-# Which rule_engine.py rule(s) target each feature, for cross-referencing
-# model-learned importance against the hand-designed rule thresholds.
+# Which Eq. 2 (rule engine) / Eq. 3 (guard) clause targets each feature,
+# for cross-referencing model-learned importance against the
+# hand-designed thresholds (Section 5.3).
 RULE_COVERAGE = {
-    "packet_rate_1s": "volumetric_flood, syn_flood_signature (rate component)",
-    "syn_ratio_1s": "syn_flood_signature (SYN-ratio component)",
-    "unique_src_ips_1s": "ip_diversity_scan",
-    "unique_dst_ips_1s": "ip_diversity_scan",
-    "packet_count_1s": "(implicitly correlated with packet_rate_1s)",
+    "packet_rate_1s": "Eq. 2 disjunct 2: volumetric flood (rate >= r_delta, gated by small-packet condition)",
+    "syn_ratio_1s": "Eq. 2 disjunct 3: SYN flood (packet_count >= 50 and syn_ratio >= 0.70)",
+    "unique_src_ips_1s": "Eq. 2 disjunct 1: randomised-source flood (inbound only, u >= 20)",
+    "unique_dst_ips_1s": "(not gated by a rule clause outbound; relied on by the RF model for victim-scan detection)",
+    "packet_count_1s": "Eq. 2 disjunct 3 (count component of the SYN-flood clause)",
     "byte_count_1s": "(not directly thresholded; informs avg_packet_size_1s)",
-    "avg_packet_size_1s": "large-payload guard (Eq. 3, approximate average-based path)",
+    "avg_packet_size_1s": "Eq. 2 disjunct 2 (small-packet gate, <=300B) and Eq. 3 guard (>=1000B, legitimate streaming)",
     "avg_interarrival_1s": "(not directly thresholded; informs packet_rate_1s)",
 }
 

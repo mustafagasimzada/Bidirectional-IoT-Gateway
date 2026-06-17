@@ -1,8 +1,8 @@
 direction,feature,importance,covered_by_rule_engine,rank
-inbound,avg_packet_size_1s,0.3064695185328146,"large-payload guard (Eq. 3, approximate average-based path)",1
-inbound,packet_count_1s,0.22091326749033938,(implicitly correlated with packet_rate_1s),2
-inbound,packet_rate_1s,0.21855221758399554,"volumetric_flood, syn_flood_signature (rate component)",3
-inbound,syn_ratio_1s,0.10802540374840838,syn_flood_signature (SYN-ratio component),4
-inbound,unique_src_ips_1s,0.07985065139255881,ip_diversity_scan,5
-inbound,avg_interarrival_1s,0.06002032957970635,(not directly thresholded; informs packet_rate_1s),6
-inbound,byte_count_1s,0.006168611672177016,(not directly thresholded; informs avg_packet_size_1s),7
+inbound,unique_src_ips_1s,0.29680671583156015,"Eq. 2 disjunct 1: randomised-source flood (inbound only, u >= 20)",1
+inbound,avg_packet_size_1s,0.22548411045731087,"Eq. 2 disjunct 2 (small-packet gate, <=300B) and Eq. 3 guard (>=1000B, legitimate streaming)",2
+inbound,packet_rate_1s,0.21009675096249786,"Eq. 2 disjunct 2: volumetric flood (rate >= r_delta, gated by small-packet condition)",3
+inbound,packet_count_1s,0.20454354944062778,Eq. 2 disjunct 3 (count component of the SYN-flood clause),4
+inbound,byte_count_1s,0.046913543152796146,(not directly thresholded; informs avg_packet_size_1s),5
+inbound,avg_interarrival_1s,0.015604362204670432,(not directly thresholded; informs packet_rate_1s),6
+inbound,syn_ratio_1s,0.0005509679505367755,Eq. 2 disjunct 3: SYN flood (packet_count >= 50 and syn_ratio >= 0.70),7

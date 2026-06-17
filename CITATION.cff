@@ -1,16 +1,41 @@
 cff-version: 1.2.0
-message: "If you use this software or dataset, please cite it as below."
-title: "Bidirectional IoT Gateway: Hybrid Rule-Based and ML Intrusion Detection"
+message: "If you use this software or dataset, please cite the associated paper."
+title: "Bidirectional Edge-Based IoT Security Gateway: Simultaneous Inbound DDoS Protection and Outbound Botnet Detection on Raspberry Pi 4"
 authors:
   - family-names: "Gasimzada"
     given-names: "Mustafa"
-    email: "mustafagasimzada05@gmail.com"
+    email: "gasimzada.mustafa@metu.edu.tr"
+    affiliation: "Middle East Technical University"
+  - family-names: "Badalov"
+    given-names: "Mulkum"
+    email: "mulkum.badalov@metu.edu.tr"
+    affiliation: "Middle East Technical University"
 date-released: 2026-06-17
-repository-code: "https://github.com/<your-username>/bidirectional-iot-gateway"
+repository-code: "https://github.com/mustafagasimzada/Bidirectional-IoT-Gateway"
 license: MIT
 keywords:
-  - IoT security
-  - intrusion detection
-  - machine learning
+  - IoT Security
+  - Botnet Detection
+  - Bidirectional NIDS
+  - Raspberry Pi
   - nftables
-  - network security
+  - Random Forest
+  - CICIoT2023
+  - N-BaIoT
+  - Mirai
+  - Edge Computing
+  - Sustainable Security
+preferred-citation:
+  type: conference-paper
+  title: "Bidirectional Edge-Based IoT Security Gateway: Simultaneous Inbound DDoS Protection and Outbound Botnet Detection on Raspberry Pi 4"
+  authors:
+    - family-names: "Gasimzada"
+      given-names: "Mustafa"
+      affiliation: "Middle East Technical University"
+    - family-names: "Badalov"
+      given-names: "Mulkum"
+      affiliation: "Middle East Technical University"
+  conference:
+    name: "ICIT '26"
+  location: "Shanghai, China"
+  year: 2026

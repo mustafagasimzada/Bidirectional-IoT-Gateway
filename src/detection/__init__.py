@@ -1,26 +1,25 @@
 """
-src/detection — combined rule-based + ML intrusion detection logic.
+src/detection — combined rule-based + ML intrusion detection logic
+(Eq. 2-4, Algorithm 1, Figure 2 in the paper).
 
 Exposes:
-  - rule_engine: threshold-based fast-path detection (Figure 2)
-  - guard: large-payload guard (Eq. 3)
-  - pipeline: combined decision pipeline (Algorithm 1 / Eq. 4)
+  - rule_engine: deterministic rule predicate R_delta(x) (Eq. 2, Figure 2)
+  - guard: large-payload guard G_delta(x) (Eq. 3)
+  - pipeline: combined decision D_delta(x) = (RF v R) ^ not G (Eq. 4 / Algorithm 1)
 """
 
-from .rule_engine import RuleResult, RuleThresholds, RuleVerdict, evaluate
-from .guard import GuardConfig, GuardResult, check_window, check_window_from_avg, check_packet
+from .rule_engine import RuleResult, RuleThresholds, RuleVerdict, evaluate as evaluate_rules
+from .guard import GuardResult, GuardThresholds, evaluate as evaluate_guard
 from .pipeline import DetectionPipeline, FinalDecision, PipelineResult, load_pipeline_from_files
 
 __all__ = [
     "RuleResult",
     "RuleThresholds",
     "RuleVerdict",
-    "evaluate",
-    "GuardConfig",
+    "evaluate_rules",
     "GuardResult",
-    "check_window",
-    "check_window_from_avg",
-    "check_packet",
+    "GuardThresholds",
+    "evaluate_guard",
     "DetectionPipeline",
     "FinalDecision",
     "PipelineResult",

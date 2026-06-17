@@ -1,24 +1,36 @@
 """
 experiments/ablation.py
 
-Ablation study comparing three detection configurations on the live
-dataset (data/live/inbound.csv and data/live/outbound.csv), producing
-the rules-only vs. RF-only vs. combined comparison reported in Table 12:
+Ablation study comparing three detection configurations on held-out
+device/attack profiles from data/live/inbound.csv and
+data/live/outbound.csv, reproducing the rules-only vs. RF-only vs.
+combined comparison of Table 12 / Figure 5 in the paper
+("Bidirectional Edge-Based IoT Security Gateway: Simultaneous Inbound
+DDoS Protection and Outbound Botnet Detection on Raspberry Pi 4",
+Gasimzada & Badalov, ICIT '26):
 
-  1. Rules-only       : src/detection/rule_engine.py alone. Any window
-                         left UNCERTAIN by the rule cascade is treated as
-                         ALLOW (i.e. without a fallback model, an
-                         uncertain verdict cannot be resolved to BLOCK).
-  2. RF-only           : the trained Random Forest model alone
-                         (src/models/train_rf.py output), bypassing the
-                         rule engine and guard entirely.
-  3. Combined          : the full pipeline (src/detection/pipeline.py),
-                         i.e. guard -> rule engine -> RF fallback
-                         (Algorithm 1 / Eq. 4).
+  1. Rules-only  : the deterministic rule predicate R_delta(x) alone
+                    (src/detection/rule_engine.py, Eq. 2).
+  2. RF-only     : the trained Random Forest model RF_delta(x) alone
+                    (src/models/train_rf.py output), bypassing both the
+                    rule engine and the guard.
+  3. Combined    : the full guarded-union decision D_delta(x) =
+                    (RF_delta(x) v R_delta(x)) ^ not G_delta(x)
+                    (src/detection/pipeline.py, Eq. 4 / Algorithm 1).
 
-This directly measures how much each component contributes, and in
-particular whether the combined pipeline's main value is in resolving
-the cases the rule engine alone cannot decide.
+Per the paper, neither component suffices alone: rules alone miss
+attacks the classifier would catch (Table 12 reports 88.5% TPR for
+rules-only on the paper's inbound test set), and the RF alone
+introduces a false positive on high-bitrate legitimate video (Table 12:
+99.8% TPR but 0.4% FPR, flagging the 4K camera) that the large-payload
+guard removes in the combined system (100% TPR, 0% FPR). This script
+reproduces that comparison on whatever data/live/ rows are currently
+published; see README.md for how the currently published row counts
+compare to the paper's full reported totals.
+
+Evaluation uses the profile-based test split in data/live/splits/
+(Section 8.4): models are evaluated only on device/attack profiles
+held out of training, which is what makes a low measured FPR credible.
 
 Usage
 -----
@@ -40,16 +52,13 @@ import time
 import joblib
 import pandas as pd
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precision_score, recall_score
-from sklearn.model_selection import train_test_split
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from src.detection.guard import check_window_from_avg
 from src.detection.pipeline import DetectionPipeline
 from src.detection.rule_engine import RuleVerdict, evaluate as evaluate_rules
 
-RANDOM_STATE = 42
-TEST_SIZE = 0.20
+RANDOM_STATE = 42  # kept for reference; not used now that splits are profile-based
 
 FEATURES_BY_DIRECTION = {
     "inbound": [
@@ -132,14 +141,22 @@ def run_ablation_for_direction(direction: str) -> pd.DataFrame:
     csv_path = f"data/live/{direction}.csv"
     df = pd.read_csv(csv_path)
 
-    X = df[features]
-    y = df["label"].astype(int)
+    # Profile-based split (Section 8.4): evaluate on held-out device/attack
+    # profiles never seen during training, matching the protocol used to
+    # train the models loaded below and to produce the paper's Table 12.
+    splits_dir = "data/live/splits"
+    test_idx_path = os.path.join(splits_dir, f"{direction}_test_idx.txt")
+    if not os.path.exists(test_idx_path):
+        raise FileNotFoundError(
+            f"Profile-based split file not found: {test_idx_path}. "
+            f"Run: python data/live/splits/generate_splits.py"
+        )
+    with open(test_idx_path, "r", encoding="utf-8") as f:
+        test_idx = [int(line) for line in f if line.strip()]
+    test_idx = [i for i in test_idx if i < len(df)]
 
-    _, X_test, _, y_test = train_test_split(
-        X, y, test_size=TEST_SIZE, random_state=RANDOM_STATE, stratify=y
-    )
-    test_df = X_test.copy()
-    test_df["label"] = y_test.values
+    test_df = df.loc[test_idx, features + ["label"]].copy()
+    y_test = test_df["label"].astype(int)
 
     model_path = MODEL_PATH_BY_DIRECTION[direction]
     if not os.path.exists(model_path):

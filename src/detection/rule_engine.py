@@ -1,55 +1,57 @@
 """
 src/detection/rule_engine.py
 
-Threshold-based rule engine for the bidirectional IoT gateway
-(implements the decision logic shown in Figure 2 of the paper).
+Deterministic threshold-based rule engine (implements the rule predicate
+R_delta(x) of Eq. 2, and the logic shown in Figure 2, in the paper:
+"Bidirectional Edge-Based IoT Security Gateway: Simultaneous Inbound
+DDoS Protection and Outbound Botnet Detection on Raspberry Pi 4",
+Gasimzada & Badalov, ICIT '26).
 
-The rule engine is the *fast path* of the detection pipeline: it makes an
-immediate ALLOW/BLOCK decision from cheap, interpretable thresholds on the
-7-feature window (see data/live/DATA_DICTIONARY.md), without needing a
-model inference call. It is designed to catch the loud, high-confidence
-attack patterns (floods, scans) cheaply, leaving subtler cases to the
-Random Forest classifier in src/models/train_rf.py and the large-payload
-guard in src/detection/guard.py. The three signals are combined into a
-final decision in src/detection/pipeline.py (Eq. 4 / Algorithm 1).
-
-Threshold provenance
+Role in the pipeline
 ---------------------
-Default thresholds below are not arbitrary: they were derived from the
-empirical feature distributions of the live dataset in data/live/ (see
-the analysis embedded in this module's docstring history / experiments
-notebooks). Specifically:
+The rule engine is not a fallback for when the Random Forest is
+unavailable: per Eq. 4, its verdict is UNIONED with the RF verdict
+(D = (RF v R) ^ not G), so it adds deterministic coverage alongside the
+classifier rather than only being consulted when the classifier is
+uncertain. In particular, it is the component that deterministically
+catches randomised-source floods via the unique-IP clause, a pattern
+the inbound Random Forest underweights (Table 10: unique_src_ips_1s
+importance is only 0.01%, because the rule engine is relied upon to
+handle this case).
 
-  - SYN_RATIO_THRESHOLD = 0.5
-        Normal traffic in both inbound.csv and outbound.csv has
-        syn_ratio_1s == 0.0 for every single window (std = 0). Attack
-        traffic is bimodal at 0.0 (UDP-style floods) and 1.0 (SYN-style
-        floods), so 0.5 cleanly separates "majority-SYN" windows from
-        everything else without any risk of false-triggering on benign
-        traffic.
+Eq. 2 (paper):
+    R_delta(x) = (u >= u_delta)
+                 v (r >= r_delta ^ s_bar <= 300)
+                 v (c >= 50 ^ rho >= 0.70)
 
-  - PACKET_RATE_THRESHOLD_INBOUND = 850
-        The maximum packet_rate_1s observed for *normal* inbound traffic
-        across all device captures is 850 pkt/s (camera streaming peak).
-        Attack traffic starts at the 25th percentile of ~1024 pkt/s, well
-        clear of this ceiling.
+    with (u_in, r_in) = (20, 300) inbound,
+         (u_out, r_out) = (inf, 500) outbound
+         (the unique-source clause is inbound-only, since the unique-IP
+         feature there is unique_src_ips_1s; outbound relies on
+         unique_dst_ips_1s for victim-scan detection instead, which is
+         not gated through this same clause -- see Section 5.3).
 
-  - PACKET_RATE_THRESHOLD_OUTBOUND = 350
-        Mirrors the same logic for outbound traffic: normal outbound
-        traffic tops out at 350 pkt/s; attack traffic is bimodal but a
-        meaningful fraction already exceeds this rate.
+Where:
+    u     = unique_src_ips_1s (inbound) or unique_dst_ips_1s (outbound)
+    r     = packet_rate_1s
+    s_bar = avg_packet_size_1s
+    c     = packet_count_1s
+    rho   = syn_ratio_1s
 
-  - DIVERSITY_THRESHOLD = 5
-        Normal traffic almost always touches a single peer IP per window
-        (median 1, max 2). Scan/flood-style attacks fan out across many
-        distinct IPs per window. A threshold of 5 distinct IPs in a
-        single 1-second window is already far outside any benign
-        behavior observed in the dataset.
-
-These are intentionally configurable (not hard-coded magic numbers
-buried in logic) so they can be re-tuned per deployment without touching
-the decision logic itself, and so the ablation study in
-experiments/ablation.py can sweep them.
+Threshold provenance (Section 5.3, "Threshold justification")
+----------------------------------------------------------------
+- Volumetric rate thresholds (300 inbound, 500 outbound) and the
+  unique-source threshold (20) were set from the observed training
+  distributions: legitimate flows used <= 1 source IP, while
+  randomised-source floods exceeded 400 distinct sources per second,
+  so 20 sits in a wide empty margin between the two.
+- The small-packet gate (<= 300 B) reflects that all attack payloads
+  observed were <= 60 B, so the volumetric rules fire only on
+  small-and-fast traffic, never on legitimate high-bitrate streaming
+  (e.g. the ~764 pkt/s, 1,438 B 4K camera).
+- The SYN-flood clause (packet_count_1s >= 50 and syn_ratio_1s >= 0.70)
+  catches majority-SYN windows once enough packets have been observed
+  to make the ratio statistically meaningful.
 """
 
 from __future__ import annotations
@@ -62,21 +64,34 @@ from typing import Optional
 class RuleVerdict(Enum):
     ALLOW = "allow"
     BLOCK = "block"
-    UNCERTAIN = "uncertain"  # no rule fired decisively; defer to ML model
 
 
 @dataclass(frozen=True)
 class RuleThresholds:
     """
-    Tunable thresholds for the rule engine. Separate inbound/outbound
-    packet-rate ceilings are kept because the two directions have
-    different normal-traffic baselines (see module docstring).
+    Tunable thresholds for the rule predicate R_delta(x) (Eq. 2).
+    Defaults are exactly the values reported in the paper (Section 5.3).
     """
 
-    syn_ratio_threshold: float = 0.5
-    packet_rate_threshold_inbound: float = 850.0
-    packet_rate_threshold_outbound: float = 350.0
-    diversity_threshold: int = 5
+    # Volumetric rate thresholds (packets/sec), direction-specific.
+    rate_threshold_inbound: float = 300.0
+    rate_threshold_outbound: float = 500.0
+
+    # Small-packet gate (bytes): volumetric rules only fire when the
+    # mean packet size is at or below this ceiling.
+    small_packet_gate: float = 300.0
+
+    # Unique-source-IP threshold (inbound only; Eq. 2's u >= u_delta
+    # clause). Outbound's u_delta is infinity, i.e. this clause never
+    # fires outbound -- victim scanning there is instead reflected in
+    # the RF model's use of unique_dst_ips_1s (Table 11), not in this
+    # rule clause.
+    unique_src_threshold_inbound: float = 20.0
+
+    # SYN-flood clause: packet_count_1s >= packet_count_gate AND
+    # syn_ratio_1s >= syn_ratio_threshold.
+    packet_count_gate: float = 50.0
+    syn_ratio_threshold: float = 0.70
 
 
 @dataclass(frozen=True)
@@ -86,15 +101,14 @@ class RuleResult:
     triggered_rules: tuple
 
 
-# Default, dataset-derived thresholds (see module docstring for provenance).
 DEFAULT_THRESHOLDS = RuleThresholds()
 
 
-def _packet_rate_threshold(direction: str, thresholds: RuleThresholds) -> float:
+def _rate_threshold(direction: str, thresholds: RuleThresholds) -> float:
     if direction == "inbound":
-        return thresholds.packet_rate_threshold_inbound
+        return thresholds.rate_threshold_inbound
     if direction == "outbound":
-        return thresholds.packet_rate_threshold_outbound
+        return thresholds.rate_threshold_outbound
     raise ValueError("direction must be 'inbound' or 'outbound'")
 
 
@@ -104,58 +118,59 @@ def evaluate(
     thresholds: Optional[RuleThresholds] = None,
 ) -> RuleResult:
     """
-    Apply the Figure-2 rule cascade to a single 1-second feature window.
+    Apply the Eq. 2 rule predicate R_delta(x) to a single 1-second
+    feature window.
 
     Parameters
     ----------
     features : dict
-        A feature row as produced by src/features/extractor.py, containing
-        at minimum: packet_rate_1s, syn_ratio_1s, and either
-        unique_src_ips_1s (inbound) or unique_dst_ips_1s (outbound).
+        A feature row as produced by src/features/extractor.py,
+        containing at minimum: packet_count_1s, packet_rate_1s,
+        avg_packet_size_1s, syn_ratio_1s, and (inbound only)
+        unique_src_ips_1s.
     direction : str
         "inbound" or "outbound".
     thresholds : RuleThresholds, optional
-        Override the default thresholds (useful for the ablation study
-        and per-deployment tuning).
+        Override the paper-default thresholds (used by
+        experiments/ablation.py for sensitivity sweeps).
 
     Returns
     -------
     RuleResult
-        verdict is BLOCK if any rule fires with high confidence, ALLOW if
-        the window is unambiguously benign (very low packet rate and no
-        SYN activity), or UNCERTAIN if neither extreme is reached -- in
-        which case the combined pipeline (Eq. 4) should consult the
-        Random Forest model and the large-payload guard before deciding.
+        verdict is BLOCK if R_delta(x) evaluates to true (any of the
+        three Eq. 2 disjuncts fires), otherwise ALLOW. Note this is a
+        standalone rule-engine verdict; the combined system also
+        unions this with the RF verdict and applies the guard veto
+        (see src/detection/pipeline.py, Eq. 4).
     """
     if thresholds is None:
         thresholds = DEFAULT_THRESHOLDS
 
-    diversity_key = "unique_src_ips_1s" if direction == "inbound" else "unique_dst_ips_1s"
-
+    packet_count = float(features.get("packet_count_1s", 0.0))
     packet_rate = float(features.get("packet_rate_1s", 0.0))
+    avg_packet_size = float(features.get("avg_packet_size_1s", 0.0))
     syn_ratio = float(features.get("syn_ratio_1s", 0.0))
-    diversity = float(features.get(diversity_key, 0.0))
 
-    rate_threshold = _packet_rate_threshold(direction, thresholds)
+    rate_threshold = _rate_threshold(direction, thresholds)
 
     triggered = []
 
-    # Rule 1: SYN-flood signature -- majority of packets in the window
-    # carry the SYN flag, combined with an elevated packet rate.
-    if syn_ratio >= thresholds.syn_ratio_threshold and packet_rate >= rate_threshold:
-        triggered.append("syn_flood_signature")
+    # Disjunct 1: u >= u_delta (unique-source clause, inbound-only;
+    # outbound's u_delta = infinity so this clause never fires there).
+    if direction == "inbound":
+        unique_src = float(features.get("unique_src_ips_1s", 0.0))
+        if unique_src >= thresholds.unique_src_threshold_inbound:
+            triggered.append("rand_source_flood")
 
-    # Rule 2: volumetric flood -- packet rate alone exceeds the
-    # dataset-derived ceiling for benign traffic in this direction,
-    # regardless of SYN ratio (covers UDP-style floods).
-    if packet_rate >= rate_threshold:
-        triggered.append("volumetric_flood")
+    # Disjunct 2: r >= r_delta AND s_bar <= 300 (volumetric flood,
+    # gated by the small-packet condition so high-bitrate legitimate
+    # video is never flagged by rate alone).
+    if packet_rate >= rate_threshold and avg_packet_size <= thresholds.small_packet_gate:
+        triggered.append("volumetric_small_packet_flood")
 
-    # Rule 3: scan / fan-out signature -- a single window touches an
-    # unusually large number of distinct peer IPs (port/host scanning,
-    # or botnet-style outbound fan-out).
-    if diversity >= thresholds.diversity_threshold:
-        triggered.append("ip_diversity_scan")
+    # Disjunct 3: c >= 50 AND rho >= 0.70 (SYN flood).
+    if packet_count >= thresholds.packet_count_gate and syn_ratio >= thresholds.syn_ratio_threshold:
+        triggered.append("syn_flood")
 
     if triggered:
         return RuleResult(
@@ -164,12 +179,4 @@ def evaluate(
             triggered_rules=tuple(triggered),
         )
 
-    # Confident ALLOW: very low rate and zero SYN activity -- clearly
-    # within the observed benign envelope. Anything in between (e.g.
-    # moderate rate, no SYN, low diversity) is left UNCERTAIN rather than
-    # forced to ALLOW, so the ML model gets a chance to catch subtler
-    # attacks that don't trip the blunt rule thresholds.
-    if packet_rate < (rate_threshold * 0.1) and syn_ratio == 0.0 and diversity < thresholds.diversity_threshold:
-        return RuleResult(verdict=RuleVerdict.ALLOW, reason="low_rate_benign_profile", triggered_rules=())
-
-    return RuleResult(verdict=RuleVerdict.UNCERTAIN, reason="no_rule_fired", triggered_rules=())
+    return RuleResult(verdict=RuleVerdict.ALLOW, reason="no_rule_fired", triggered_rules=())

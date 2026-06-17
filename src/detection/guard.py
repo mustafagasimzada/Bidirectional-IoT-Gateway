@@ -1,152 +1,121 @@
 """
 src/detection/guard.py
 
-Large-payload guard (implements Eq. 3 in the paper).
+Large-payload guard (implements G_delta(x) of Eq. 3 in the paper:
+"Bidirectional Edge-Based IoT Security Gateway: Simultaneous Inbound
+DDoS Protection and Outbound Botnet Detection on Raspberry Pi 4",
+Gasimzada & Badalov, ICIT '26).
 
-Motivation
-----------
-The rule engine (src/detection/rule_engine.py) and the Random Forest model
-(src/models/train_rf.py) both operate on *windowed, aggregated* features
-(packet_count_1s, packet_rate_1s, etc.). This is effective against
-volumetric and behavioral attacks (floods, scans), but a single
-oversized packet -- e.g. a crafted fragment used in amplification or
-buffer-overflow-style attacks -- can slip through a 1-second aggregate
-largely unnoticed if it is surrounded by otherwise normal traffic.
+Eq. 3:
+    G_delta(x) = (s_bar >= 1000) ^ (rho < 0.10) ^ (u <= 2)
 
-The guard is therefore a stateless, per-packet check that runs
-independently of the windowing logic and can veto a window's decision
-based on a single packet exceeding a safe size ceiling, regardless of
-what the rule engine or the ML model conclude. It is intentionally the
-simplest, cheapest component in the pipeline -- a single comparison --
-so it can run inline on every packet without meaningfully affecting
-gateway throughput.
+Where:
+    s_bar = avg_packet_size_1s
+    rho   = syn_ratio_1s
+    u     = unique_src_ips_1s (inbound) or unique_dst_ips_1s (outbound)
 
-Threshold provenance
----------------------
-MAX_SAFE_PAYLOAD_BYTES defaults to 1500, the standard Ethernet MTU. This
-is a protocol-derived ceiling rather than a value fit to the observed
-dataset: the largest avg_packet_size_1s seen in either inbound.csv or
-outbound.csv is 1442 bytes (an MTU-sized frame on a standard Ethernet
-link), confirming that 1500 bytes is already a safe, non-overfit ceiling
-for "this packet is unusually large" rather than a value that happens to
-work only on this specific capture. Deployments using jumbo frames should
-override this value accordingly (see GuardConfig).
+Role and soundness argument (Section 5.3)
+---------------------------------------------
+The guard is the final veto in the combined decision D_delta(x) =
+(RF_delta(x) v R_delta(x)) ^ not G_delta(x) (Eq. 4): it fires only on
+windows that look like legitimate high-bitrate streaming -- large
+packets, a negligible SYN ratio, and very few distinct peers (e.g. a
+camera or doorbell talking to one server). Concretely, this is what
+removes the Random Forest's residual false positive on the ~764 pkt/s,
+1,438 B 4K camera stream (Table 12: RF-only incurs a 0.4% FPR with a
+4K-camera false positive; the combined system + guard restores 0% FPR
+without losing recall).
 
-Eq. 3 (informal): for each packet p in a window,
-    guard_block(p) = 1 if size_bytes(p) > MAX_SAFE_PAYLOAD_BYTES else 0
-A window is guard-flagged if any packet within it trips the guard.
+The guard is sound by construction: because every attack payload
+observed in this work satisfies avg_packet_size_1s <= 60 B, no attack
+window can simultaneously satisfy s_bar >= 1000, so G_delta(x) can only
+flip a false positive to a negative -- it can never mask a real flood.
+Formally (paper, Section 5.3):
+
+    TPR(D_delta) = TPR(RF_delta v R_delta)
+    FPR(D_delta) <= FPR(RF_delta v R_delta)
+
+This is exactly the behaviour quantified in the ablation study
+(experiments/ablation.py, Table 12 / Figure 5).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Optional
-
-
-# Standard Ethernet MTU. See module docstring for why this is not a
-# dataset-fit value.
-MAX_SAFE_PAYLOAD_BYTES = 1500
+from typing import Optional
 
 
 @dataclass(frozen=True)
-class GuardConfig:
-    max_safe_payload_bytes: int = MAX_SAFE_PAYLOAD_BYTES
+class GuardThresholds:
+    """Tunable thresholds for G_delta(x) (Eq. 3). Defaults match the paper."""
+
+    min_avg_packet_size: float = 1000.0  # s_bar >= 1000
+    max_syn_ratio: float = 0.10  # rho < 0.10
+    max_unique_ips: float = 2.0  # u <= 2
+
+
+DEFAULT_GUARD_THRESHOLDS = GuardThresholds()
 
 
 @dataclass(frozen=True)
 class GuardResult:
-    blocked: bool
-    offending_packet_count: int
-    max_observed_size: int
+    vetoed: bool  # True if G_delta(x) fired (window looks like legitimate streaming)
     reason: str
 
 
-def check_packet(size_bytes: int, config: Optional[GuardConfig] = None) -> bool:
+def evaluate(
+    features: dict,
+    direction: str,
+    thresholds: Optional[GuardThresholds] = None,
+) -> GuardResult:
     """
-    Eq. 3 applied to a single packet. Returns True if the packet should
-    be blocked on size grounds alone.
-    """
-    if config is None:
-        config = GuardConfig()
-    return size_bytes > config.max_safe_payload_bytes
-
-
-def check_window(packet_sizes: Iterable[int], config: Optional[GuardConfig] = None) -> GuardResult:
-    """
-    Apply the guard across all packets observed in a 1-second window.
+    Apply the Eq. 3 large-payload guard to a single 1-second feature
+    window.
 
     Parameters
     ----------
-    packet_sizes : Iterable[int]
-        Per-packet sizes (bytes) observed during the window. This is a
-        finer-grained signal than avg_packet_size_1s (which only reports
-        the window's mean), since a single oversized packet can be
-        averaged out by many small ones.
-    config : GuardConfig, optional
-        Override the default MTU-based ceiling.
+    features : dict
+        A feature row as produced by src/features/extractor.py,
+        containing at minimum: avg_packet_size_1s, syn_ratio_1s, and
+        either unique_src_ips_1s (inbound) or unique_dst_ips_1s
+        (outbound).
+    direction : str
+        "inbound" or "outbound".
+    thresholds : GuardThresholds, optional
+        Override the paper-default thresholds.
 
     Returns
     -------
     GuardResult
-        blocked is True if at least one packet in the window exceeded the
-        safe payload ceiling.
+        vetoed is True if G_delta(x) evaluates to true, i.e. the
+        window matches the legitimate-high-bitrate-streaming profile
+        and any BLOCK verdict from the rule engine / RF model should
+        be overridden to ALLOW (see src/detection/pipeline.py, Eq. 4).
     """
-    if config is None:
-        config = GuardConfig()
+    if thresholds is None:
+        thresholds = DEFAULT_GUARD_THRESHOLDS
 
-    sizes = list(packet_sizes)
-    if not sizes:
-        return GuardResult(
-            blocked=False,
-            offending_packet_count=0,
-            max_observed_size=0,
-            reason="empty_window",
-        )
+    diversity_key = "unique_src_ips_1s" if direction == "inbound" else "unique_dst_ips_1s"
 
-    offending = [s for s in sizes if s > config.max_safe_payload_bytes]
-    max_size = max(sizes)
+    avg_packet_size = float(features.get("avg_packet_size_1s", 0.0))
+    syn_ratio = float(features.get("syn_ratio_1s", 0.0))
+    unique_ips = float(features.get(diversity_key, 0.0))
 
-    if offending:
-        return GuardResult(
-            blocked=True,
-            offending_packet_count=len(offending),
-            max_observed_size=max_size,
-            reason=f"{len(offending)} packet(s) exceeded {config.max_safe_payload_bytes} bytes "
-            f"(max observed: {max_size} bytes)",
-        )
-
-    return GuardResult(
-        blocked=False,
-        offending_packet_count=0,
-        max_observed_size=max_size,
-        reason="all_packets_within_safe_size",
+    vetoed = (
+        avg_packet_size >= thresholds.min_avg_packet_size
+        and syn_ratio < thresholds.max_syn_ratio
+        and unique_ips <= thresholds.max_unique_ips
     )
 
+    if vetoed:
+        return GuardResult(
+            vetoed=True,
+            reason=(
+                f"legitimate_streaming_profile "
+                f"(avg_packet_size_1s={avg_packet_size:.1f} >= {thresholds.min_avg_packet_size}, "
+                f"syn_ratio_1s={syn_ratio:.3f} < {thresholds.max_syn_ratio}, "
+                f"{diversity_key}={unique_ips:.0f} <= {thresholds.max_unique_ips})"
+            ),
+        )
 
-def check_window_from_avg(avg_packet_size_1s: float, config: Optional[GuardConfig] = None) -> GuardResult:
-    """
-    Fallback path for when only the aggregated avg_packet_size_1s feature
-    is available (e.g. when consuming pre-extracted CSV rows from
-    data/live/ rather than raw per-packet captures).
-
-    This is strictly less sensitive than check_window(), since an average
-    cannot reveal a single oversized packet hidden among smaller ones --
-    it is provided for convenience when re-scoring historical/offline
-    feature rows, not as the primary enforcement path. Live deployments
-    should prefer check_window() with true per-packet sizes.
-    """
-    if config is None:
-        config = GuardConfig()
-
-    blocked = avg_packet_size_1s > config.max_safe_payload_bytes
-    return GuardResult(
-        blocked=blocked,
-        offending_packet_count=1 if blocked else 0,
-        max_observed_size=int(avg_packet_size_1s),
-        reason=(
-            f"avg_packet_size_1s={avg_packet_size_1s:.1f} exceeded "
-            f"{config.max_safe_payload_bytes} bytes (approximate, average-based check)"
-            if blocked
-            else "avg_packet_size_1s_within_safe_range"
-        ),
-    )
+    return GuardResult(vetoed=False, reason="guard_not_triggered")

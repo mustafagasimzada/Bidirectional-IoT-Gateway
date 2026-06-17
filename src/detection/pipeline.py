@@ -1,42 +1,42 @@
 """
 src/detection/pipeline.py
 
-Combined decision pipeline (implements Algorithm 1 / Eq. 4 in the paper).
+Combined bidirectional decision pipeline (implements Algorithm 1 and
+Eq. 4 in the paper: "Bidirectional Edge-Based IoT Security Gateway:
+Simultaneous Inbound DDoS Protection and Outbound Botnet Detection on
+Raspberry Pi 4", Gasimzada & Badalov, ICIT '26).
 
-This module ties together the three independent detection signals into a
-single bidirectional enforcement decision per 1-second window:
+Eq. 4 (combined, guarded decision):
 
-  1. Rule engine (src/detection/rule_engine.py)
-     Cheap, interpretable threshold rules. Can return a confident BLOCK
-     or ALLOW, or UNCERTAIN if neither extreme is reached.
+    D_delta(x) = (RF_delta(x) v R_delta(x)) ^ not G_delta(x)
 
-  2. Large-payload guard (src/detection/guard.py)
-     Stateless per-packet size check. Can veto a window independently of
-     the windowed statistics (catches single oversized packets that
-     aggregate features might dilute).
+i.e. the final verdict is the UNION of the Random Forest verdict and
+the deterministic rule predicate (Eq. 2), vetoed by the large-payload
+guard (Eq. 3). This is a union, not a fallback chain: both the RF model
+and the rule engine are always evaluated, and either one alone is
+sufficient to trigger a BLOCK candidate, which the guard can then only
+suppress (never escalate). The soundness argument (Section 5.3) is
+that every observed attack window has avg_packet_size_1s <= 60 B, so
+the guard can never fire on a true attack -- it can only remove false
+positives on legitimate high-bitrate streaming.
 
-  3. Random Forest classifier (src/models/train_rf.py)
-     Learned model over the full 7-feature vector. Consulted whenever the
-     rule engine is UNCERTAIN, since it can capture more nuanced patterns
-     than fixed thresholds.
+Algorithm 1 (paper):
 
-Eq. 4 (informal combined decision rule):
+    Require: packet window W, direction delta, model RF_delta
+    1: x <- ExtractFeatures(W)                  # O(N), Eq. 1
+    2: hit <- RF_delta(x) v R_delta(x)           # O(T*d) inference
+    3: if hit and not G_delta(x) then
+    4:     if delta == in:
+    5:         nftAdd(blocked_in, src(W))        # O(1) kernel
+    6:     else:
+    7:         nftAdd(quarantined, MY_IP)        # O(1) kernel
+    8:     end if
+    9: end if
 
-    decision(window) =
-        BLOCK   if guard.blocked == True                         (guard veto)
-        BLOCK   if rule_engine.verdict == BLOCK                   (confident rule hit)
-        ALLOW   if rule_engine.verdict == ALLOW                   (confident rule pass)
-        RF(window) otherwise                                      (defer to ML model)
-
-This ordering reflects a deliberate design choice: the guard is checked
-first because it represents a hard safety ceiling that should never be
-overridden by a lower-confidence model vote; the rule engine is checked
-next because a confident rule verdict is cheap and explainable; the ML
-model is the fallback for the residual, harder-to-separate cases, which
-is also where most of its added value over a pure rule-based system
-shows up empirically (see experiments/ablation.py and
-results/leave_one_device_out_results.csv for the rules-vs-RF-vs-combined
-comparison).
+This module implements steps 1-3 (the decision); enforcement (steps
+4-8) is handled by src/enforcement/nftables_setup.sh, which this
+module's caller is expected to invoke (e.g. via the nft CLI or a thin
+wrapper) once a BLOCK verdict is returned.
 """
 
 from __future__ import annotations
@@ -45,8 +45,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Iterable, Optional
 
+from .guard import GuardResult, GuardThresholds, evaluate as evaluate_guard
 from .rule_engine import RuleResult, RuleThresholds, RuleVerdict, evaluate as evaluate_rules
-from .guard import GuardConfig, GuardResult, check_window, check_window_from_avg
 
 
 class FinalDecision(Enum):
@@ -57,18 +57,17 @@ class FinalDecision(Enum):
 @dataclass(frozen=True)
 class PipelineResult:
     decision: FinalDecision
-    source: str  # "guard", "rule_engine", or "random_forest"
-    reason: str
-    rule_result: RuleResult
-    guard_result: GuardResult
-    model_probability: Optional[float] = None  # P(attack), only set when the RF model is consulted
+    rf_verdict: bool  # RF_delta(x)
+    rule_result: RuleResult  # R_delta(x), plus the triggered-rule reason
+    guard_result: GuardResult  # G_delta(x), plus the veto reason
+    model_probability: Optional[float] = None  # P(attack), when the RF model is evaluated
 
 
 class DetectionPipeline:
     """
-    Wraps a trained Random Forest model (joblib-loaded) together with the
-    rule engine and guard to produce a single ALLOW/BLOCK decision per
-    1-second feature window, per Algorithm 1.
+    Wraps a trained per-direction Random Forest model (joblib-loaded)
+    together with the rule engine and guard to produce the combined
+    decision D_delta(x) (Eq. 4) for a single 1-second feature window.
     """
 
     def __init__(
@@ -77,7 +76,7 @@ class DetectionPipeline:
         direction: str,
         feature_order: Iterable[str],
         rule_thresholds: Optional[RuleThresholds] = None,
-        guard_config: Optional[GuardConfig] = None,
+        guard_thresholds: Optional[GuardThresholds] = None,
         rf_block_threshold: float = 0.5,
     ):
         """
@@ -86,14 +85,15 @@ class DetectionPipeline:
         model : a fitted scikit-learn-compatible classifier with
             predict_proba, e.g. loaded via:
                 import joblib
-                model = joblib.load("models/random_forest_outbound_v4_raw.joblib")
+                model = joblib.load("models/random_forest_inbound_live.joblib")
         direction : "inbound" or "outbound"
-        feature_order : the exact ordered list of feature column names the
-            model was trained on (must match training-time column order).
-        rule_thresholds : optional override for RuleThresholds.
-        guard_config : optional override for GuardConfig.
+        feature_order : the exact ordered list of feature column names
+            the model was trained on (must match training-time column
+            order).
+        rule_thresholds : optional override for RuleThresholds (Eq. 2).
+        guard_thresholds : optional override for GuardThresholds (Eq. 3).
         rf_block_threshold : probability threshold above which the RF
-            model's vote is treated as BLOCK (default 0.5).
+            model's vote is treated as RF_delta(x) = 1 (default 0.5).
         """
         if direction not in ("inbound", "outbound"):
             raise ValueError("direction must be 'inbound' or 'outbound'")
@@ -102,7 +102,7 @@ class DetectionPipeline:
         self.direction = direction
         self.feature_order = list(feature_order)
         self.rule_thresholds = rule_thresholds
-        self.guard_config = guard_config
+        self.guard_thresholds = guard_thresholds
         self.rf_block_threshold = rf_block_threshold
 
     def _run_model(self, features: dict) -> float:
@@ -114,72 +114,31 @@ class DetectionPipeline:
         # Convention: class index 1 is "attack" (see DATA_DICTIONARY.md label semantics).
         return float(proba[1])
 
-    def decide(
-        self,
-        features: dict,
-        packet_sizes: Optional[Iterable[int]] = None,
-    ) -> PipelineResult:
+    def decide(self, features: dict) -> PipelineResult:
         """
-        Produce a final ALLOW/BLOCK decision for one 1-second window.
+        Produce the combined decision D_delta(x) (Eq. 4) for one
+        1-second window.
 
         Parameters
         ----------
         features : dict
             A feature row as produced by src/features/extractor.py.
-        packet_sizes : Iterable[int], optional
-            Per-packet sizes observed in the window, for the large-payload
-            guard. If not provided, the guard falls back to an
-            average-based approximation using avg_packet_size_1s (less
-            sensitive; see guard.check_window_from_avg).
         """
-        # Step 1: guard veto (Eq. 3) -- highest priority, independent check.
-        if packet_sizes is not None:
-            guard_result = check_window(packet_sizes, self.guard_config)
-        else:
-            guard_result = check_window_from_avg(
-                features.get("avg_packet_size_1s", 0.0), self.guard_config
-            )
+        attack_probability = self._run_model(features)
+        rf_verdict = attack_probability >= self.rf_block_threshold
 
         rule_result = evaluate_rules(features, self.direction, self.rule_thresholds)
+        guard_result = evaluate_guard(features, self.direction, self.guard_thresholds)
 
-        if guard_result.blocked:
-            return PipelineResult(
-                decision=FinalDecision.BLOCK,
-                source="guard",
-                reason=guard_result.reason,
-                rule_result=rule_result,
-                guard_result=guard_result,
-            )
+        # hit = RF_delta(x) v R_delta(x)
+        hit = rf_verdict or (rule_result.verdict == RuleVerdict.BLOCK)
 
-        # Step 2: confident rule verdicts short-circuit the pipeline.
-        if rule_result.verdict == RuleVerdict.BLOCK:
-            return PipelineResult(
-                decision=FinalDecision.BLOCK,
-                source="rule_engine",
-                reason=rule_result.reason,
-                rule_result=rule_result,
-                guard_result=guard_result,
-            )
-
-        if rule_result.verdict == RuleVerdict.ALLOW:
-            return PipelineResult(
-                decision=FinalDecision.ALLOW,
-                source="rule_engine",
-                reason=rule_result.reason,
-                rule_result=rule_result,
-                guard_result=guard_result,
-            )
-
-        # Step 3: rule engine is UNCERTAIN -- defer to the Random Forest model.
-        attack_probability = self._run_model(features)
-        decision = (
-            FinalDecision.BLOCK if attack_probability >= self.rf_block_threshold else FinalDecision.ALLOW
-        )
+        # D_delta(x) = hit ^ not G_delta(x)
+        final_block = hit and not guard_result.vetoed
 
         return PipelineResult(
-            decision=decision,
-            source="random_forest",
-            reason=f"rf_attack_probability={attack_probability:.4f} (threshold={self.rf_block_threshold})",
+            decision=FinalDecision.BLOCK if final_block else FinalDecision.ALLOW,
+            rf_verdict=rf_verdict,
             rule_result=rule_result,
             guard_result=guard_result,
             model_probability=attack_probability,
@@ -199,12 +158,12 @@ def load_pipeline_from_files(
     Example
     -------
         from src.detection.pipeline import load_pipeline_from_files
-        from src.features.extractor import FEATURE_COLUMNS_OUTBOUND
+        from src.features.extractor import FEATURE_COLUMNS_INBOUND
 
         pipeline = load_pipeline_from_files(
-            "models/random_forest_outbound_v4_raw.joblib",
-            direction="outbound",
-            feature_order=FEATURE_COLUMNS_OUTBOUND,
+            "models/random_forest_inbound_live.joblib",
+            direction="inbound",
+            feature_order=FEATURE_COLUMNS_INBOUND,
         )
         result = pipeline.decide(feature_row)
     """

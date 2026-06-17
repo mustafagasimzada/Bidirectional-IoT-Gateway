@@ -9,6 +9,7 @@ repository (e.g. in the top-level README and in `figures/make_figs.py`).
 
 | Script | Stage | Produces |
 |---|---|---|
+| *(not yet published)* | Stage 1 (N-BaIoT) | Decision Tree, 5 features, stratified 5-fold CV. → Table 4. Results are already published under `results/camera_*.csv` and `results/leave_one_device_out_*.csv`; the training script that produced them will be added here. |
 | `01_check_ciciot_dataset.py` | Stage 2 (CICIoT2023) | Sanity check: file count, columns, label preview. |
 | `02_check_labels_ciciot.py` | Stage 2 (CICIoT2023) | Full label distribution across all CICIoT2023 CSV parts. |
 | `03_train_ciciot_binary_models.py` | Stage 2 (CICIoT2023), Experiment A | Binary benign/malicious classifiers using the full CICIoT2023 feature set. |

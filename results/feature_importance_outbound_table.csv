@@ -1,8 +1,8 @@
 direction,feature,importance,covered_by_rule_engine,rank
-outbound,avg_packet_size_1s,0.32917655900354575,"large-payload guard (Eq. 3, approximate average-based path)",1
-outbound,syn_ratio_1s,0.21370826143551022,syn_flood_signature (SYN-ratio component),2
-outbound,packet_rate_1s,0.1273389246025813,"volumetric_flood, syn_flood_signature (rate component)",3
-outbound,avg_interarrival_1s,0.12607776739811244,(not directly thresholded; informs packet_rate_1s),4
-outbound,byte_count_1s,0.10653029493462823,(not directly thresholded; informs avg_packet_size_1s),5
-outbound,packet_count_1s,0.09069673365677695,(implicitly correlated with packet_rate_1s),6
-outbound,unique_dst_ips_1s,0.006471458968845121,ip_diversity_scan,7
+outbound,avg_packet_size_1s,0.3644542119596913,"Eq. 2 disjunct 2 (small-packet gate, <=300B) and Eq. 3 guard (>=1000B, legitimate streaming)",1
+outbound,avg_interarrival_1s,0.13993704802028448,(not directly thresholded; informs packet_rate_1s),2
+outbound,syn_ratio_1s,0.13541939826171953,Eq. 2 disjunct 3: SYN flood (packet_count >= 50 and syn_ratio >= 0.70),3
+outbound,packet_rate_1s,0.12266196703169259,"Eq. 2 disjunct 2: volumetric flood (rate >= r_delta, gated by small-packet condition)",4
+outbound,packet_count_1s,0.09919221185198293,Eq. 2 disjunct 3 (count component of the SYN-flood clause),5
+outbound,unique_dst_ips_1s,0.09526387076039577,(not gated by a rule clause outbound; relied on by the RF model for victim-scan detection),6
+outbound,byte_count_1s,0.04307129211423342,(not directly thresholded; informs avg_packet_size_1s),7
