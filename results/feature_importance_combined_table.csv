@@ -1,0 +1,15 @@
+direction,feature,importance,covered_by_rule_engine,rank
+inbound,avg_packet_size_1s,0.3064695185328146,"large-payload guard (Eq. 3, approximate average-based path)",1
+inbound,packet_count_1s,0.22091326749033938,(implicitly correlated with packet_rate_1s),2
+inbound,packet_rate_1s,0.21855221758399554,"volumetric_flood, syn_flood_signature (rate component)",3
+inbound,syn_ratio_1s,0.10802540374840838,syn_flood_signature (SYN-ratio component),4
+inbound,unique_src_ips_1s,0.07985065139255881,ip_diversity_scan,5
+inbound,avg_interarrival_1s,0.06002032957970635,(not directly thresholded; informs packet_rate_1s),6
+inbound,byte_count_1s,0.006168611672177016,(not directly thresholded; informs avg_packet_size_1s),7
+outbound,avg_packet_size_1s,0.32917655900354575,"large-payload guard (Eq. 3, approximate average-based path)",1
+outbound,syn_ratio_1s,0.21370826143551022,syn_flood_signature (SYN-ratio component),2
+outbound,packet_rate_1s,0.1273389246025813,"volumetric_flood, syn_flood_signature (rate component)",3
+outbound,avg_interarrival_1s,0.12607776739811244,(not directly thresholded; informs packet_rate_1s),4
+outbound,byte_count_1s,0.10653029493462823,(not directly thresholded; informs avg_packet_size_1s),5
+outbound,packet_count_1s,0.09069673365677695,(implicitly correlated with packet_rate_1s),6
+outbound,unique_dst_ips_1s,0.006471458968845121,ip_diversity_scan,7

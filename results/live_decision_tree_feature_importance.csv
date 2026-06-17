@@ -1,0 +1,6 @@
+Feature,Importance
+packet_count_1s,0.9949011807224221
+avg_interarrival_1s,0.0026440291733231705
+byte_count_1s,0.0019603682825547713
+avg_packet_size_1s,0.0004944218217001672
+packet_rate_1s,0.0

@@ -1,0 +1,8 @@
+direction,feature,importance,covered_by_rule_engine,rank
+outbound,avg_packet_size_1s,0.32917655900354575,"large-payload guard (Eq. 3, approximate average-based path)",1
+outbound,syn_ratio_1s,0.21370826143551022,syn_flood_signature (SYN-ratio component),2
+outbound,packet_rate_1s,0.1273389246025813,"volumetric_flood, syn_flood_signature (rate component)",3
+outbound,avg_interarrival_1s,0.12607776739811244,(not directly thresholded; informs packet_rate_1s),4
+outbound,byte_count_1s,0.10653029493462823,(not directly thresholded; informs avg_packet_size_1s),5
+outbound,packet_count_1s,0.09069673365677695,(implicitly correlated with packet_rate_1s),6
+outbound,unique_dst_ips_1s,0.006471458968845121,ip_diversity_scan,7

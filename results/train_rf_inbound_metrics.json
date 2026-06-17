@@ -1,0 +1,16 @@
+{
+  "direction": "inbound",
+  "n_estimators": 100,
+  "max_depth": 10,
+  "train_size": 15200,
+  "test_size": 3800,
+  "accuracy": 1.0,
+  "precision": 1.0,
+  "recall": 1.0,
+  "f1_score": 1.0,
+  "false_positive_rate": 0.0,
+  "false_negative_rate": 0.0,
+  "train_time_sec": 0.38972997665405273,
+  "prediction_time_sec": 0.011580228805541992,
+  "model_path": "models/random_forest_inbound_live.joblib"
+}

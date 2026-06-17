@@ -1,0 +1,2 @@
+Model,Feature Count,Accuracy,Precision,Recall,F1-score,Training Time (sec),Total Prediction Time (sec),Prediction Time per Sample (ms),Model Size (KB)
+Decision Tree,5,0.99996476515979,0.9999718115319023,0.9999577178937874,0.9999647646631854,0.9751617908477783,0.007535696029663086,5.310380909526152e-05,12.7587890625

@@ -1,0 +1,9 @@
+Device,Benign Samples Used,Malicious Samples Used,Total Samples Used,Attack CSV Files Used
+Danmini_Doorbell,49548,49548,99096,10
+Ennio_Doorbell,39100,39100,78200,5
+Philips_B120N10_Baby_Monitor,50000,50000,100000,10
+Provision_PT_737E_Security_Camera,50000,50000,100000,10
+Provision_PT_838_Security_Camera,50000,50000,100000,10
+Samsung_SNH_1011_N_Webcam,50000,50000,100000,5
+SimpleHome_XCS7_1002_WHT_Security_Camera,46585,46585,93170,10
+SimpleHome_XCS7_1003_WHT_Security_Camera,19528,19528,39056,10

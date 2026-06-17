@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software or dataset, please cite it as below."
+title: "Bidirectional IoT Gateway: Hybrid Rule-Based and ML Intrusion Detection"
+authors:
+  - family-names: "Gasimzada"
+    given-names: "Mustafa"
+    email: "mustafagasimzada05@gmail.com"
+date-released: 2026-06-17
+repository-code: "https://github.com/<your-username>/bidirectional-iot-gateway"
+license: MIT
+keywords:
+  - IoT security
+  - intrusion detection
+  - machine learning
+  - nftables
+  - network security

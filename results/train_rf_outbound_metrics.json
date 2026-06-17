@@ -1,0 +1,16 @@
+{
+  "direction": "outbound",
+  "n_estimators": 100,
+  "max_depth": 10,
+  "train_size": 11200,
+  "test_size": 2800,
+  "accuracy": 0.9996428571428572,
+  "precision": 1.0,
+  "recall": 0.999375,
+  "f1_score": 0.9996874023132228,
+  "false_positive_rate": 0.0,
+  "false_negative_rate": 0.000625,
+  "train_time_sec": 0.26694631576538086,
+  "prediction_time_sec": 0.010486364364624023,
+  "model_path": "models/random_forest_outbound_live.joblib"
+}

@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+*.so
+build/
+dist/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Large data files (uncomment / adjust as needed once sizes are known)
+# data/live/*.csv
+# data/public/*.csv
+
+# Trained models
+models/*.pkl
+
+# Logs and results (raw experiment outputs may be large)
+results/*.log
+
+# Environment / secrets
+.env
+*.key
