@@ -107,6 +107,10 @@ class FeatureWindow:
     def add(self, pkt: PacketRecord) -> None:
         self.packets.append(pkt)
 
+    def source_ips(self) -> set:
+        """Distinct source IPs seen in this window (src(W) in Algorithm 1)."""
+        return {p.src_ip for p in self.packets}
+
     def is_expired(self, now: float) -> bool:
         return (now - self.window_start) >= WINDOW_SECONDS
 
@@ -165,6 +169,9 @@ class FeatureExtractor:
     def __init__(self, direction: str):
         self.direction = direction
         self.current_window: Optional[FeatureWindow] = None
+        # The window most recently closed by process()/flush(); lets callers
+        # such as src/gateway.py recover src(W) for enforcement.
+        self.last_closed_window: Optional[FeatureWindow] = None
 
     def process(self, pkt: PacketRecord) -> Optional[dict]:
         """
@@ -177,6 +184,7 @@ class FeatureExtractor:
         completed_row = None
         if self.current_window.is_expired(pkt.timestamp):
             completed_row = self.current_window.to_feature_row()
+            self.last_closed_window = self.current_window
             self.current_window = FeatureWindow(self.direction, pkt.timestamp)
 
         self.current_window.add(pkt)
@@ -187,6 +195,7 @@ class FeatureExtractor:
         if self.current_window is None or not self.current_window.packets:
             return None
         row = self.current_window.to_feature_row()
+        self.last_closed_window = self.current_window
         self.current_window = None
         return row
 
@@ -236,7 +245,9 @@ def run_live_capture(iface: str, direction: str, gateway_ip: Optional[str] = Non
                 return
 
         record = PacketRecord(
-            timestamp=time.time(),
+            # Kernel capture timestamp when available (more accurate
+            # inter-arrival times than the Python-side wall clock).
+            timestamp=float(getattr(pkt, "time", time.time())),
             size_bytes=len(pkt),
             src_ip=ip_layer.src,
             dst_ip=ip_layer.dst,

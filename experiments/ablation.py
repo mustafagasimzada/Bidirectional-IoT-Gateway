@@ -56,7 +56,7 @@ from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, precisio
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from src.detection.pipeline import DetectionPipeline
-from src.detection.rule_engine import RuleVerdict, evaluate as evaluate_rules
+from src.detection.rule_engine import evaluate_frame as evaluate_rules_frame
 
 RANDOM_STATE = 42  # kept for reference; not used now that splits are profile-based
 
@@ -107,29 +107,35 @@ def _score(y_true, y_pred, label: str) -> dict:
     }
 
 
-def run_rules_only(test_df: pd.DataFrame, direction: str) -> list:
-    predictions = []
-    for _, row in test_df.iterrows():
-        result = evaluate_rules(row.to_dict(), direction)
-        # UNCERTAIN windows cannot be resolved without a fallback model;
-        # treated conservatively as ALLOW here to isolate the rule
-        # engine's standalone behavior.
-        predictions.append(1 if result.verdict == RuleVerdict.BLOCK else 0)
-    return predictions
+def run_all_configurations(model, test_df: pd.DataFrame, direction: str, features: list) -> dict:
+    """
+    Evaluate the three Table 12 configurations on every held-out window.
 
-
-def run_rf_only(model, test_df: pd.DataFrame, features: list) -> list:
-    X_test = test_df[features]
-    return model.predict(X_test).tolist()
-
-
-def run_combined(model, test_df: pd.DataFrame, direction: str, features: list) -> list:
+    Uses the vectorised Eq. 2-4 implementation (DetectionPipeline.decide_batch),
+    which is row-for-row identical to DetectionPipeline.decide but evaluates
+    thousands of windows in milliseconds. Returns predictions and the mean
+    per-window decision time for each configuration.
+    """
     pipeline = DetectionPipeline(model=model, direction=direction, feature_order=features)
-    predictions = []
-    for _, row in test_df.iterrows():
-        result = pipeline.decide(row.to_dict())
-        predictions.append(1 if result.decision.value == "block" else 0)
-    return predictions
+    n = max(len(test_df), 1)
+
+    t0 = time.perf_counter()
+    rules = evaluate_rules_frame(test_df, direction)
+    rules_ms = (time.perf_counter() - t0) * 1000 / n
+
+    t0 = time.perf_counter()
+    rf = pd.Series(model.predict(test_df[features]) == 1, index=test_df.index)
+    rf_ms = (time.perf_counter() - t0) * 1000 / n
+
+    t0 = time.perf_counter()
+    combined = pipeline.decide_batch(test_df)["block"]
+    combined_ms = (time.perf_counter() - t0) * 1000 / n
+
+    return {
+        "rules_only": (rules.astype(int), rules_ms),
+        "rf_only": (rf.astype(int), rf_ms),
+        "combined": (combined.astype(int), combined_ms),
+    }
 
 
 def run_ablation_for_direction(direction: str) -> pd.DataFrame:
@@ -155,7 +161,8 @@ def run_ablation_for_direction(direction: str) -> pd.DataFrame:
         test_idx = [int(line) for line in f if line.strip()]
     test_idx = [i for i in test_idx if i < len(df)]
 
-    test_df = df.loc[test_idx, features + ["label"]].copy()
+    keep = features + ["label"] + (["source_file"] if "source_file" in df.columns else [])
+    test_df = df.loc[test_idx, keep].copy()
     y_test = test_df["label"].astype(int)
 
     model_path = MODEL_PATH_BY_DIRECTION[direction]
@@ -166,27 +173,25 @@ def run_ablation_for_direction(direction: str) -> pd.DataFrame:
         )
     model = joblib.load(model_path)
 
+    # Held-out windows from the high-rate 4K camera profile, if any: Table 12
+    # reports whether each configuration false-positives on this profile.
+    camera = (
+        test_df["source_file"].str.contains("camera", case=False) & (y_test == 0)
+        if "source_file" in test_df.columns
+        else pd.Series(False, index=test_df.index)
+    )
+    print("Held-out profiles: " + ", ".join(sorted(test_df.get("source_file", pd.Series(dtype=str)).unique())))
+
     results = []
-
-    t0 = time.time()
-    rules_pred = run_rules_only(test_df, direction)
-    rules_time = time.time() - t0
-    results.append({**_score(y_test, rules_pred, "rules_only"), "inference_time_sec": rules_time})
-
-    t0 = time.time()
-    rf_pred = run_rf_only(model, test_df, features)
-    rf_time = time.time() - t0
-    results.append({**_score(y_test, rf_pred, "rf_only"), "inference_time_sec": rf_time})
-
-    t0 = time.time()
-    combined_pred = run_combined(model, test_df, direction, features)
-    combined_time = time.time() - t0
-    results.append({**_score(y_test, combined_pred, "combined"), "inference_time_sec": combined_time})
+    for label, (pred, ms) in run_all_configurations(model, test_df, direction, features).items():
+        row = {**_score(y_test, pred, label), "decision_time_ms_per_window": ms}
+        row["camera_false_positives"] = int(pred[camera].sum()) if camera.any() else "n/a (camera not held out)"
+        results.append(row)
 
     results_df = pd.DataFrame(results)
     results_df.insert(0, "direction", direction)
 
-    print(results_df.to_string(index=False))
+    print(results_df.rename(columns={"recall": "TPR", "false_positive_rate": "FPR"}).to_string(index=False))
 
     os.makedirs("results", exist_ok=True)
     out_path = f"results/ablation_{direction}.csv"

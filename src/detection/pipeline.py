@@ -33,10 +33,9 @@ Algorithm 1 (paper):
     8:     end if
     9: end if
 
-This module implements steps 1-3 (the decision); enforcement (steps
-4-8) is handled by src/enforcement/nftables_setup.sh, which this
-module's caller is expected to invoke (e.g. via the nft CLI or a thin
-wrapper) once a BLOCK verdict is returned.
+This module implements steps 1-3 (the decision). Steps 4-8
+(enforcement) are implemented in src/gateway.py, which adds offending
+IPs to the nftables sets created by src/enforcement/nftables_setup.sh.
 """
 
 from __future__ import annotations
@@ -46,7 +45,9 @@ from enum import Enum
 from typing import Iterable, Optional
 
 from .guard import GuardResult, GuardThresholds, evaluate as evaluate_guard
+from .guard import evaluate_frame as evaluate_guard_frame
 from .rule_engine import RuleResult, RuleThresholds, RuleVerdict, evaluate as evaluate_rules
+from .rule_engine import evaluate_frame as evaluate_rules_frame
 
 
 class FinalDecision(Enum):
@@ -143,6 +144,30 @@ class DetectionPipeline:
             guard_result=guard_result,
             model_probability=attack_probability,
         )
+
+    def decide_batch(self, frame):
+        """
+        Vectorised Eq. 4 for many windows at once.
+
+        Parameters
+        ----------
+        frame : pandas.DataFrame with (at least) the model's feature columns.
+
+        Returns
+        -------
+        pandas.DataFrame with boolean columns ``rf`` (RF_delta), ``rules``
+        (R_delta), ``guard`` (G_delta) and ``block`` (D_delta), aligned with
+        ``frame.index``. Row-for-row identical to calling ``decide`` on each
+        row, but orders of magnitude faster for offline evaluation.
+        """
+        import pandas as pd
+
+        proba = self.model.predict_proba(frame[self.feature_order])[:, 1]
+        rf = pd.Series(proba >= self.rf_block_threshold, index=frame.index)
+        rules = evaluate_rules_frame(frame, self.direction, self.rule_thresholds)
+        guard = evaluate_guard_frame(frame, self.direction, self.guard_thresholds)
+        block = (rf | rules) & ~guard
+        return pd.DataFrame({"rf": rf, "rules": rules, "guard": guard, "block": block, "p_attack": proba})
 
 
 def load_pipeline_from_files(
