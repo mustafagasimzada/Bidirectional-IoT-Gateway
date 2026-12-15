@@ -23,15 +23,13 @@ It is a Raspberry Pi 4 running as a **transparent Layer 2/3 bridge** in front of
 
 <p align="center"><img src="figures/architecture.png" width="720" alt="Bidirectional transparent bridge architecture"></p>
 
-Each 1-second window of traffic is reduced to **seven flow features** (Eq. 1). The window is then judged by a guarded union of three components (Eq. 4):
+Each 1-second window of traffic is reduced to **seven flow features** (Eq. 1) and judged by three components that run **in parallel**:
 
-```
-D(x) = ( RF(x)  OR  R(x) )  AND NOT  G(x)
-         |          |                 |
-         |          |                 +-- large-payload guard (Eq. 3): vetoes false positives on legitimate video
-         |          +-- deterministic rules (Eq. 2): rand-source floods, small+fast floods, SYN floods
-         +-- per-direction Random Forest (100 trees, depth 10)
-```
+- **RF**: a per-direction Random Forest (100 trees, depth ≤ 10)
+- **R**: deterministic rules (Eq. 2) for random-source floods, small-and-fast floods and SYN floods
+- **G**: a large-payload guard (Eq. 3) that vetoes false positives on legitimate video
+
+The final decision is the guarded union **D = (RF ∨ R) ∧ ¬G** (Eq. 4).
 
 The paper reports the following results:
 
@@ -58,7 +56,7 @@ bidirectional-iot-gateway/
 │   ├── live/                 # Bidirectional live dataset + profile-based split indices (CC BY 4.0)
 │   └── public/               # Download script for N-BaIoT and CICIoT2023
 ├── experiments/              # Scripts behind the paper's tables (see experiments/README.md)
-├── figures/                  # make_figs.py -> paper Figures 3-5 and supplementary S1-S3
+├── figures/                  # make_architecture.py -> Figure 1; make_figs.py -> Figures 3-5, S1-S3
 ├── results/                  # Raw experiment outputs (csv/json)
 ├── models/                   # Trained models (.joblib, scikit-learn 1.8.0)
 └── tests/                    # Unit tests for Eq. 1-4 and Algorithm 1, plus a replay integration test
