@@ -119,3 +119,20 @@ def evaluate(
         )
 
     return GuardResult(vetoed=False, reason="guard_not_triggered")
+
+
+def evaluate_frame(frame, direction: str, thresholds: Optional[GuardThresholds] = None):
+    """
+    Vectorised Eq. 3 over many windows at once. Returns a boolean pandas
+    Series: True where the guard G_delta(x) fires (veto). Row-for-row
+    identical to calling `evaluate` on each row.
+    """
+    if thresholds is None:
+        thresholds = DEFAULT_GUARD_THRESHOLDS
+
+    diversity_key = "unique_src_ips_1s" if direction == "inbound" else "unique_dst_ips_1s"
+    return (
+        (frame["avg_packet_size_1s"].astype(float) >= thresholds.min_avg_packet_size)
+        & (frame["syn_ratio_1s"].astype(float) < thresholds.max_syn_ratio)
+        & (frame[diversity_key].astype(float) <= thresholds.max_unique_ips)
+    )

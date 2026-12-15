@@ -2,72 +2,198 @@
 
 **Simultaneous Inbound DDoS Protection and Outbound Botnet Detection on Raspberry Pi 4**
 
-Mustafa Gasimzada, Mulkum Badalov — Middle East Technical University, Ankara, Turkey
-*ICIT '26, Shanghai, China*
+[![tests](https://github.com/mustafagasimzada/Bidirectional-IoT-Gateway/actions/workflows/tests.yml/badge.svg)](https://github.com/mustafagasimzada/Bidirectional-IoT-Gateway/actions/workflows/tests.yml)
+![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
+![Code license](https://img.shields.io/badge/code-MIT-green)
+![Data license](https://img.shields.io/badge/data-CC%20BY%204.0-lightgrey)
 
-## Abstract
+**Mustafa Gasimzada, Mulkum Badalov**
+Wireless Systems, Networks & Cybersecurity (WINS) Lab, Middle East Technical University (METU), Ankara, Turkey
 
-The proliferation of IoT devices has introduced critical security vulnerabilities exploited by botnets such as Mirai and Gafgyt. Existing detection approaches address either inbound attacks against IoT devices or outbound botnet behaviour from compromised devices — but not both on the same resource-constrained edge node. This repository implements a bidirectional, edge-based Network Intrusion Detection System (NIDS) deployed on a Raspberry Pi 4 as a transparent Layer 2/3 bridge that inspects inbound and outbound traffic in real time and enforces mitigation at the kernel level (nftables).
+Published at **ICIT 2026**: the 14th International Conference on Information Technology, IoT and Smart City, Shanghai Jiao Tong University, Shanghai, China, 11–13 December 2026. The proceedings will be published by ACM.
+🏆 This work received the **Best Presentation Award** at ICIT 2026.
 
-The system pairs a per-direction Random Forest classifier with a lightweight, deterministic rule engine and a large-payload guard (Eq. 1–4 / Algorithm 1 in the paper) so that the components compensate for one another's characteristic failure modes: the classifier maximises recall, the rules add deterministic coverage for randomised-source floods, and the guard caps the false-positive cost on high-bitrate legitimate video traffic.
+---
 
-## Three-stage evaluation
+## Overview
 
-1. **Stage 1 — N-BaIoT offline baseline**: 99.996% accuracy (Decision Tree, 5 features, stratified 5-fold CV) — `experiments/` stage-1 scripts, `results/leave_one_device_out_*.csv`, `results/camera_*` files.
-2. **Stage 2 — CICIoT2023 extended evaluation**: Random Forest F1 = 0.9920 under a leakage-resistant file-based split across 105 IoT devices (Experiments A/B/C) — `experiments/01-05_*.py`.
-3. **Stage 3 — Bidirectional live deployment**: a purpose-built dataset collected on physical Raspberry Pi 4 hardware. A seven-feature Random Forest combined with the rule engine and large-payload guard detects all injected inbound flood types (100% TPR / 0% FPR) and 94–100% of simulated outbound botnet traffic, at 0–0.5% false-positive rate, while the detector consumes under 9% average CPU — `data/live/`, `src/`, `experiments/ablation.py`, `experiments/feature_importance.py`.
+Existing IoT defences either protect a device from **inbound** attacks or detect a device that is already compromised and sending **outbound** attack traffic. They rarely do both on one small edge node. This gateway does both.
 
-The outbound results are an explicit, controlled feasibility study using self-generated attack traffic (hping3/Scapy) rather than real malware (see Section 8.1 / Section 10 of the paper for the construct-validity discussion).
+It is a Raspberry Pi 4 running as a **transparent Layer 2/3 bridge** in front of an IoT device. The Pi inspects traffic in both directions in real time. It blocks attackers in the Linux kernel with **O(1) nftables sets**, and it quarantines the protected device if that device starts behaving like a bot. The protected device needs no changes.
+
+<p align="center"><img src="figures/architecture.png" width="720" alt="Bidirectional transparent bridge architecture"></p>
+
+Each 1-second window of traffic is reduced to **seven flow features** (Eq. 1). The window is then judged by a guarded union of three components (Eq. 4):
+
+```
+D(x) = ( RF(x)  OR  R(x) )  AND NOT  G(x)
+         |          |                 |
+         |          |                 +-- large-payload guard (Eq. 3): vetoes false positives on legitimate video
+         |          +-- deterministic rules (Eq. 2): rand-source floods, small+fast floods, SYN floods
+         +-- per-direction Random Forest (100 trees, depth 10)
+```
+
+The paper reports the following results:
+
+| Stage | Data | Result |
+|---|---|---|
+| 1 | N-BaIoT, 9 devices | 99.996% accuracy (Decision Tree, 5 features, stratified 5-fold CV) |
+| 2 | CICIoT2023, 105 devices | Random Forest F1 = 0.9920 with a leakage-resistant file-based split |
+| 3 | Bidirectional live testbed on a physical Raspberry Pi 4 | 100% TPR on every inbound flood, 94–100% TPR on outbound botnet traffic, 0–0.5% FPR, detector under 9% average CPU, blocking latency under 1 ms |
+
+The outbound results come from a **controlled feasibility study** with self-generated attack traffic (hping3/Scapy), not real malware. The paper discusses this limitation in Sections 8.1 and 10.
 
 ## Repository structure
 
 ```
 bidirectional-iot-gateway/
-├── data/
-│   ├── live/          # Purpose-built bidirectional dataset (inbound/outbound, normal/attack)
-│   └── public/         # Scripts to download public reference datasets (N-BaIoT, CICIoT2023)
 ├── src/
-│   ├── features/        # Real-time 7-feature extraction, 1s sliding window (Eq. 1)
-│   ├── detection/        # Rule engine (Fig. 2), large-payload guard (Eq. 3), combined pipeline (Eq. 4 / Algorithm 1)
-│   ├── models/          # Random Forest training (n_estimators=100, max_depth=10)
-│   └── enforcement/       # nftables (O(1) kernel blocking) and bridge setup scripts
-├── attack_generation/     # hping3 flood profiles and Scapy scan/shaped-flow generators
-├── experiments/         # Scripts reproducing the paper's tables (N-BaIoT, CICIoT2023, ablation, feature importance)
-├── figures/           # Figure generation scripts (architecture, feature-reduction, ablation, importance)
-├── results/           # Raw experiment outputs (csv/json) underlying the paper's tables
-└── models/            # Trained Random Forest model artifacts (.joblib)
+│   ├── gateway.py            # End-to-end gateway: capture -> features -> decision -> nftables (Algorithm 1)
+│   ├── features/extractor.py # 7-feature, 1-second window extraction (Eq. 1)
+│   ├── detection/            # rule_engine.py (Eq. 2), guard.py (Eq. 3), pipeline.py (Eq. 4)
+│   ├── models/train_rf.py    # Random Forest training (n_estimators=100, max_depth=10, profile-based split)
+│   └── enforcement/          # bridge_setup.sh (transparent bridge), nftables_setup.sh (O(1) sets)
+├── attack_generation/        # hping3 flood profiles and Scapy scan / shaped-flow generators
+├── data/
+│   ├── live/                 # Bidirectional live dataset + profile-based split indices (CC BY 4.0)
+│   └── public/               # Download script for N-BaIoT and CICIoT2023
+├── experiments/              # Scripts behind the paper's tables (see experiments/README.md)
+├── figures/                  # make_figs.py -> paper Figures 3-5 and supplementary S1-S3
+├── results/                  # Raw experiment outputs (csv/json)
+├── models/                   # Trained models (.joblib, scikit-learn 1.8.0)
+└── tests/                    # Unit tests for Eq. 1-4 and Algorithm 1, plus a replay integration test
 ```
 
-## Key design points (from the paper)
+## Quick start (any computer, no hardware needed)
 
-- **Seven flow-level features**, one-second sliding windows: `packet_count_1s`, `byte_count_1s`, `avg_packet_size_1s`, `avg_interarrival_1s`, `packet_rate_1s`, a direction-specific unique-IP count (`unique_src_ips_1s` inbound / `unique_dst_ips_1s` outbound), and `syn_ratio_1s`. See [`data/live/DATA_DICTIONARY.md`](data/live/DATA_DICTIONARY.md) and Table 2 / Eq. 1 of the paper.
-- **Combined decision** `D(x) = (RF(x) ∨ R(x)) ∧ ¬G(x)`: the Random Forest verdict is unioned with the deterministic rule predicate, then vetoed by the large-payload guard, which is sound by construction (every attack window observed has `avg_packet_size_1s ≤ 60 B`, so the guard can only remove false positives, never mask a real flood). See `src/detection/pipeline.py` and Eq. 4 / Algorithm 1.
-- **O(1) kernel enforcement**: inbound source IPs are blocked, and outbound-compromised devices are dynamically quarantined, via nftables named sets with timeout-bearing entries, giving constant-time enforcement independent of blocklist size. See `src/enforcement/nftables_setup.sh` and Table 3.
-- **Direction-specific models**: inbound detection relies most on `syn_ratio_1s`; outbound detection relies most on `avg_packet_size_1s` — an empirically confirmed asymmetry (Tables 10–11, Section 8.5–8.6) that motivates training separate per-direction Random Forests rather than one shared classifier.
-
-## Installation
+Python 3.11–3.13 is required. Use the pinned versions, because the released models were saved with scikit-learn 1.8.0.
 
 ```bash
-git clone https://github.com/<your-username>/bidirectional-iot-gateway.git
-cd bidirectional-iot-gateway
-pip install -r requirements.txt
+git clone https://github.com/mustafagasimzada/Bidirectional-IoT-Gateway.git
+cd Bidirectional-IoT-Gateway
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+
+# 1. Run the test suite (Eq. 1-4, Algorithm 1, released models)
+python -m pytest -q tests
+
+# 2. Replay the released dataset through the exact decision function the gateway uses
+python -m src.gateway --replay data/live/inbound.csv  --direction inbound
+python -m src.gateway --replay data/live/outbound.csv --direction outbound
+
+# 3. Reproduce the ablation (Table 12) and the figures
+python experiments/ablation.py
+python figures/make_figs.py
 ```
 
-## Data
+Replay prints the block rate per device or attack profile, then the overall TPR and FPR.
 
-See [`data/live/DATA_DICTIONARY.md`](data/live/DATA_DICTIONARY.md) for the full feature schema (Table 2). The paper's reported live dataset comprises 25,000 normal / 15,000 attack inbound rows across five device profiles (Table 6–7) and 15,000 normal / 20,000 attack outbound rows across three normal profiles and four attack types (Table 8). The CSVs currently published in `data/live/` (`inbound.csv`: 13,000 normal / 6,000 attack; `outbound.csv`: 6,000 normal / 8,000 attack) reflect the capture batches released so far and will be extended toward the full reported counts; see the data dictionary for label semantics and provenance (`source_file` column).
+## Deploying on a Raspberry Pi 4
 
-Profile-based train/test splits — so that held-out evaluation never scores a model on a device/attack profile it was trained on — are provided under `data/live/splits/` (regenerate with `data/live/splits/generate_splits.py`).
+**Tested setup:** Raspberry Pi 4 Model B (4 GB) running Raspberry Pi OS Bookworm (64-bit, Python 3.11) with nftables installed. `eth0` faces the untrusted upstream network. `wlan0` serves the protected IoT devices as an access point (hostapd). A Wi-Fi interface in client mode cannot be bridged.
 
-Public reference datasets (N-BaIoT, CICIoT2023) can be fetched via `data/public/download_datasets.sh`.
+```bash
+sudo apt install -y nftables libpcap0.8 python3-venv
+python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 
-See [`experiments/README.md`](experiments/README.md) for a map between the numbered experiment scripts and the paper's stages/tables.
+# 1. Transparent bridge eth0 <-> wlan0  (creates br0)
+sudo ./src/enforcement/bridge_setup.sh up eth0 wlan0 br0
+
+# 2. Kernel enforcement: bridge-family table "nids_filter" with sets blocked_in and quarantined
+sudo ./src/enforcement/nftables_setup.sh install
+
+# 3. Start the gateway: dry-run first (prints nft commands, blocks nothing) ...
+sudo .venv/bin/python -m src.gateway --iface br0 --device-ip 192.168.50.10 \
+     --allow 192.168.50.1 --dry-run --log decisions.jsonl
+
+# ... then enforce for real
+sudo .venv/bin/python -m src.gateway --iface br0 --device-ip 192.168.50.10 \
+     --allow 192.168.50.1 --log decisions.jsonl
+
+# Inspect / tear down
+sudo ./src/enforcement/nftables_setup.sh status
+sudo ./src/enforcement/nftables_setup.sh uninstall
+sudo ./src/enforcement/bridge_setup.sh down br0
+```
+
+The gateway follows Algorithm 1:
+
+| Traffic | Decision | Kernel action |
+|---|---|---|
+| `dst == device-ip` (inbound) | Attack | Every source IP in that window is added to `blocked_in` |
+| `src == device-ip` (outbound) | Botnet behaviour | The device IP is added to `quarantined` |
+
+Entries expire automatically: `BLOCK_TIMEOUT` defaults to 5 minutes and `QUARANTINE_TIMEOUT` to 10 minutes. `--allow` lists addresses that must never be blocked, such as the upstream router. Use it, so that a spoofed flood cannot make the gateway cut off its own uplink. `--log` writes one JSON line per window with the features, the RF probability, the rules that fired and any guard veto.
+
+To generate test traffic in a lab, see `attack_generation/` (hping3 floods, Scapy scans). Only run these tools against equipment you own.
+
+> **Note on the nftables listing in the paper (Section 5.4).** The paper shows the two sets in a simplified `ip`-family table with `input`/`output` chains. Bridged frames do not pass those hooks unless `br_netfilter` is loaded. For that reason this implementation keeps the same set names and semantics, but places them in a `bridge`-family table at the `forward` hook. That hook sees every frame crossing `br0`.
+
+## Reproducing the paper
+
+| Paper item | Where | Status |
+|---|---|---|
+| Eq. 1 features, Eq. 2 rules, Eq. 3 guard, Eq. 4 decision | `src/features`, `src/detection` | ✅ Implemented and unit-tested (`tests/`) |
+| Algorithm 1 (detection + enforcement) | `src/gateway.py`, `src/enforcement/` | ✅ Implemented; the ruleset is validated with `nft -c` in CI |
+| Table 4 (Stage 1, N-BaIoT) | `results/camera_*.csv`, `results/leave_one_device_out_*.csv` | ⚠️ Results are published; the training script is not yet in the repo |
+| Table 5 (Stage 2, CICIoT2023) | `experiments/01`–`05`, `data/public/download_datasets.sh` | ✅ Scripts are published; the dataset must be downloaded (~13 GB) |
+| Tables 6–8 (live dataset) | `data/live/` | ⚠️ Partial release (see below) |
+| Tables 10–11, Figure 4 (feature importance) | `src/models/train_rf.py`, `experiments/feature_importance.py` | ⚠️ Computed on the partial release; differs from the paper |
+| Table 12, Figure 5 (ablation) | `experiments/ablation.py` | ⚠️ Computed on the partial release; differs from the paper |
+| Tables 13–14 (on-device TPR/FPR/CPU) | Measured on the Raspberry Pi 4 testbed | ⚠️ Raw on-device logs are not included; `src/gateway.py --log` records them |
+| Figure 3 (rate–size plane) | `figures/make_figs.py` | ✅ Generated from `data/live/inbound.csv` |
+
+**Partial live-dataset release.** The paper's live dataset contains 25,000 normal and 15,000 attack inbound rows (Tables 6–7), plus 15,000 normal and 20,000 attack outbound rows (Table 8). The files currently in `data/live/` contain:
+
+| File | Normal rows | Attack rows | Notes |
+|---|---|---|---|
+| `inbound.csv` | 13,000 | 6,000 | Camera: 5,000 rows; every other profile: 2,000 |
+| `outbound.csv` | 6,000 | 8,000 | 2,000 rows per profile |
+
+The released profile-based split holds out these profiles:
+
+- Inbound: `normal_speaker` and `attack_syn_real`
+- Outbound: `outbound_doorbell` and `outbound_attack`
+
+On this release, the released models give the following ablation results on the held-out profiles (`results/ablation_*.csv`):
+
+| Direction | Rules only | RF only | Combined |
+|---|---|---|---|
+| Inbound | 99.90% TPR, 0% FPR | 99.15% TPR, 0% FPR | 99.90% TPR, 0% FPR |
+| Outbound | 99.85% TPR, 0% FPR | 99.85% TPR, 0% FPR | 99.85% TPR, 0% FPR |
+
+These numbers differ from the paper's Table 12, which reports 88.5% / 99.8% / 100% TPR and an RF false positive on the 4K camera. The 4K camera is not among the held-out profiles in this split. The full capture set and the paper's exact split indices will be added so that Tables 10–12 can be reproduced exactly.
+
+**Known data notes.**
+
+- `outbound.csv` rows 6000–6002, at the start of `outbound_attack_v3.csv`, are labelled attack but have streaming-like statistics: 1,042 B packets, SYN ratio 0, one destination. They are most likely captured before the flood started. The large-payload guard vetoes them, which accounts for the 0.15% outbound miss.
+- 149 inbound attack windows have a mean packet size between 60 and 88 B, which is slightly above the "≤ 60 B" stated in Section 5.3. The guard's soundness argument still holds, because it only fires at ≥ 1,000 B.
 
 ## Citation
 
-If you use this code or dataset, please cite the paper as described in [`CITATION.cff`](CITATION.cff).
+If you use this code or dataset, please cite:
+
+```bibtex
+@inproceedings{gasimzada2026bidirectional,
+  author    = {Gasimzada, Mustafa and Badalov, Mulkum},
+  title     = {Bidirectional Edge-Based {IoT} Security Gateway: Simultaneous Inbound {DDoS} Protection
+               and Outbound Botnet Detection on {Raspberry Pi} 4},
+  booktitle = {Proceedings of the 14th International Conference on Information Technology: IoT and Smart City (ICIT '26)},
+  year      = {2026},
+  address   = {Shanghai, China},
+  publisher = {ACM},
+  note      = {To appear}
+}
+```
+
+Machine-readable metadata is available in [`CITATION.cff`](CITATION.cff). GitHub's "Cite this repository" button uses it.
+
+## Acknowledgments
+
+The authors thank Prof. Dr. Ertan Onur (Middle East Technical University) and the Wireless Systems, Networks & Cybersecurity (WINS) Lab for their contributions and support.
 
 ## License
 
-- Code: [MIT License](LICENSE)
-- Dataset: [CC BY 4.0](DATA_LICENSE)
+- Code: [MIT](LICENSE)
+- Dataset (`data/live/`): [CC BY 4.0](DATA_LICENSE)
+- Public benchmarks (N-BaIoT, CICIoT2023) remain under their own licenses and are not redistributed here.

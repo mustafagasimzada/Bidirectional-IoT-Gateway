@@ -36,3 +36,7 @@ results/*.log
 # Environment / secrets
 .env
 *.key
+
+# Gateway decision logs and test caches
+decisions*.jsonl
+.pytest_cache/

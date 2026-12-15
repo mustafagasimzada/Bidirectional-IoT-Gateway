@@ -1,0 +1,29 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests
+      - name: nftables ruleset is valid
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables
+          bash src/enforcement/nftables_setup.sh print > /tmp/ruleset.nft
+          sudo nft -c -f /tmp/ruleset.nft
+      - name: Replay released data through the gateway (Algorithm 1)
+        run: |
+          python -m src.gateway --replay data/live/inbound.csv --direction inbound
+          python -m src.gateway --replay data/live/outbound.csv --direction outbound

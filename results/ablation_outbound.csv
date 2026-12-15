@@ -1,4 +1,4 @@
-direction,configuration,accuracy,precision,recall,f1_score,false_positive_rate,false_negative_rate,inference_time_sec
-outbound,rules_only,0.99925,1.0,0.9985,0.9992494370778083,0.0,0.0015,0.06058168411254883
-outbound,rf_only,0.99925,1.0,0.9985,0.9992494370778083,0.0,0.0015,0.0059397220611572266
-outbound,combined,0.99925,1.0,0.9985,0.9992494370778083,0.0,0.0015,16.9083514213562
+direction,configuration,accuracy,precision,recall,f1_score,false_positive_rate,false_negative_rate,decision_time_ms_per_window,camera_false_positives
+outbound,rules_only,0.99925,1.0,0.9985,0.9992494370778083,0.0,0.0015,9.619725000220569e-05,n/a (camera not held out)
+outbound,rf_only,0.99925,1.0,0.9985,0.9992494370778083,0.0,0.0015,0.005785734749991889,n/a (camera not held out)
+outbound,combined,0.99925,1.0,0.9985,0.9992494370778083,0.0,0.0015,0.0060211699999968005,n/a (camera not held out)

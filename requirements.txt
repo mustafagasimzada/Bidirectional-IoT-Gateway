@@ -1,7 +1,10 @@
-numpy==1.26.4
-pandas==2.2.2
-scikit-learn==1.4.2
-scapy==2.5.0
-matplotlib==3.8.4
+# Pinned to the versions the released models/*.joblib were saved with
+# (scikit-learn 1.8.0). Tested on Python 3.11 (Raspberry Pi OS Bookworm,
+# aarch64), 3.12 and 3.13 on Linux, macOS and Windows.
+numpy==2.3.5
+pandas==2.2.3
+scikit-learn==1.8.0
+joblib==1.5.2
+scapy==2.6.1
+matplotlib==3.10.3
 seaborn==0.13.2
-joblib==1.4.2

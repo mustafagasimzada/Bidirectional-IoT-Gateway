@@ -4,13 +4,14 @@ title: "Bidirectional Edge-Based IoT Security Gateway: Simultaneous Inbound DDoS
 authors:
   - family-names: "Gasimzada"
     given-names: "Mustafa"
-    email: "gasimzada.mustafa@metu.edu.tr"
-    affiliation: "Middle East Technical University"
+    email: "mustafa.gasimzada@metu.edu.tr"
+    affiliation: "Wireless Systems, Networks & Cybersecurity (WINS) Lab, Middle East Technical University"
   - family-names: "Badalov"
     given-names: "Mulkum"
     email: "mulkum.badalov@metu.edu.tr"
-    affiliation: "Middle East Technical University"
-date-released: 2026-06-17
+    affiliation: "Wireless Systems, Networks & Cybersecurity (WINS) Lab, Middle East Technical University"
+date-released: 2026-12-15
+version: "1.1.0"
 repository-code: "https://github.com/mustafagasimzada/Bidirectional-IoT-Gateway"
 license: MIT
 keywords:
@@ -31,11 +32,18 @@ preferred-citation:
   authors:
     - family-names: "Gasimzada"
       given-names: "Mustafa"
-      affiliation: "Middle East Technical University"
+      affiliation: "Wireless Systems, Networks & Cybersecurity (WINS) Lab, Middle East Technical University"
     - family-names: "Badalov"
       given-names: "Mulkum"
-      affiliation: "Middle East Technical University"
+      affiliation: "Wireless Systems, Networks & Cybersecurity (WINS) Lab, Middle East Technical University"
+  collection-title: "Proceedings of the 14th International Conference on Information Technology: IoT and Smart City (ICIT '26)"
+  collection-type: proceedings
   conference:
-    name: "ICIT '26"
-  location: "Shanghai, China"
+    name: "14th International Conference on Information Technology: IoT and Smart City (ICIT 2026)"
+    city: "Shanghai"
+    country: "CN"
+    date-start: 2026-12-11
+    date-end: 2026-12-13
+  publisher:
+    name: "ACM"
   year: 2026

@@ -13,12 +13,16 @@
 # 1. This script creates a bridge (default: br0) joining the two given
 #    interfaces, so traffic flows transparently across the gateway at
 #    L2, exactly as if the two interfaces were directly connected.
-# 2. nftables_setup.sh hooks into the "forward" chain to filter traffic
-#    crossing the bridge based on the dynamic blocked_inbound /
-#    blocked_outbound sets.
-# 3. src/features/extractor.py captures packets on the bridge (or on one
-#    of its member interfaces) to compute the 1-second feature windows
-#    consumed by src/detection/pipeline.py.
+# 2. nftables_setup.sh creates a "bridge" family table (nids_filter)
+#    hooked at "forward", which filters every frame crossing the bridge
+#    against the dynamic blocked_in / quarantined sets (Section 5.4).
+# 3. src/gateway.py captures packets on the bridge, computes the
+#    1-second feature windows (Eq. 1), runs the combined decision
+#    (Eq. 4) and adds offending IPs to those sets (Algorithm 1).
+#
+# Note: the protected side (LAN_IFACE, e.g. wlan0) must be an access
+# point (hostapd) or wired port; a Wi-Fi interface in client mode cannot
+# be bridged.
 #
 # Usage
 # -----
@@ -82,7 +86,7 @@ bring_up() {
 
     echo "[OK] Bridge '${br}' is up, joining '${wan}' <-> '${lan}'."
     echo "     Run src/enforcement/nftables_setup.sh install to attach enforcement rules."
-    echo "     Run src/features/extractor.py --iface ${br} --direction <inbound|outbound> to start feature extraction."
+    echo "     Then start detection + enforcement: sudo python3 -m src.gateway --iface ${br} --device-ip <protected_device_ip>"
 }
 
 bring_down() {

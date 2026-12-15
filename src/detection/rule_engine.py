@@ -180,3 +180,29 @@ def evaluate(
         )
 
     return RuleResult(verdict=RuleVerdict.ALLOW, reason="no_rule_fired", triggered_rules=())
+
+
+def evaluate_frame(frame, direction: str, thresholds: Optional[RuleThresholds] = None):
+    """
+    Vectorised Eq. 2 over many windows at once.
+
+    `frame` is a pandas DataFrame of feature rows (same columns as
+    `evaluate`). Returns a boolean pandas Series: True where R_delta(x)
+    fires. Row-for-row identical to calling `evaluate` on each row; used by
+    experiments/ablation.py and src/gateway.py --replay so that evaluating
+    tens of thousands of windows takes milliseconds instead of minutes.
+    """
+    if thresholds is None:
+        thresholds = DEFAULT_THRESHOLDS
+
+    rate_threshold = _rate_threshold(direction, thresholds)
+    count = frame["packet_count_1s"].astype(float)
+    rate = frame["packet_rate_1s"].astype(float)
+    size = frame["avg_packet_size_1s"].astype(float)
+    syn = frame["syn_ratio_1s"].astype(float)
+
+    fired = (rate >= rate_threshold) & (size <= thresholds.small_packet_gate)
+    fired |= (count >= thresholds.packet_count_gate) & (syn >= thresholds.syn_ratio_threshold)
+    if direction == "inbound":
+        fired |= frame["unique_src_ips_1s"].astype(float) >= thresholds.unique_src_threshold_inbound
+    return fired

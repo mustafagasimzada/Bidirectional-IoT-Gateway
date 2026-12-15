@@ -169,3 +169,15 @@ profiles it never saw during training (Section 8.4: *"the classifier
 is trained on a subset of device/attack profiles and tested on
 held-out profiles it never saw during training"*), which is what makes
 the paper's reported 0% false-positive rate credible.
+
+## Known data notes
+
+- `outbound.csv` rows 6000–6002 (the first windows of
+  `outbound_attack_v3.csv`) are labelled `1` but look like streaming
+  traffic (1,042 B mean packet size, SYN ratio 0, one destination). They
+  were most likely captured just before the flood started. The
+  large-payload guard (Eq. 3) vetoes them, which is the source of the
+  0.15% outbound miss in `results/ablation_outbound.csv`.
+- 149 inbound attack windows have a mean packet size between 60 and 88 B,
+  slightly above the "≤ 60 B" quoted in Section 5.3. The guard only fires
+  at ≥ 1,000 B, so its soundness argument is unaffected.

@@ -2,127 +2,147 @@
 #
 # src/enforcement/nftables_setup.sh
 #
-# Sets up the nftables tables, sets, and chains used to enforce the
-# gateway's bidirectional detection decisions at the packet-filtering
-# layer.
+# O(1) kernel-level enforcement for the bidirectional gateway
+# (Section 5.4 and Table 3 of the paper; steps 4-8 of Algorithm 1).
 #
-# Architecture
-# ------------
-# The detection pipeline (src/detection/pipeline.py) makes ALLOW/BLOCK
-# decisions per 1-second window, keyed by source IP (inbound direction)
-# or destination IP (outbound direction). Rather than touching nftables
-# rules per packet (far too slow), the pipeline writes offending IPs into
-# two dynamic nftables sets with a bounded timeout:
+# Two named, timeout-bearing sets are created, exactly as in the paper:
 #
-#   - inet bidirectional_gw blocked_inbound   (set of source IPs to drop)
-#   - inet bidirectional_gw blocked_outbound  (set of destination IPs to drop)
+#   blocked_in   - source IPs of detected INBOUND attackers.
+#                  Packets whose source is in this set are dropped.
+#   quarantined  - IPs of protected devices detected as acting as a bot
+#                  (OUTBOUND). Packets whose source is in this set are
+#                  dropped, i.e. the compromised device is cut off.
 #
-# Each set entry expires automatically after BLOCK_TIMEOUT, so a block is
-# a temporary quarantine rather than a permanent ban -- if the offending
-# host's behavior reverts to normal, it is naturally re-admitted once the
-# timeout elapses, and a fresh window of bad behavior will re-add it.
+# Membership tests against a named set are hashed, so the per-packet cost
+# of enforcement is constant in the number of blocked addresses (O(1)),
+# unlike an ordered iptables rule list (O(n)).
 #
-# Adding/removing an IP at enforcement time (called from Python, e.g. in
-# pipeline post-processing) looks like:
+# Why the "bridge" family
+# -----------------------
+# The gateway is a transparent Layer-2 bridge (see bridge_setup.sh).
+# Bridged frames do NOT traverse the ip/inet "input"/"output"/"forward"
+# hooks unless the br_netfilter module is loaded. The paper's listing
+# (Section 5.4) shows the sets in simplified ip-family form; here the same
+# two sets live in a "bridge" family table hooked at "forward", which sees
+# every frame crossing br0 natively, without br_netfilter. The set names and
+# their semantics are unchanged.
 #
-#   nft add element inet bidirectional_gw blocked_inbound  { 203.0.113.7 }
-#   nft add element inet bidirectional_gw blocked_outbound { 198.51.100.4 }
+# Adding entries at runtime (this is what src/gateway.py does):
+#
+#   nft add element bridge nids_filter blocked_in  { 203.0.113.7 }
+#   nft add element bridge nids_filter quarantined { 192.168.50.10 }
+#
+# Entries expire automatically (BLOCK_TIMEOUT / QUARANTINE_TIMEOUT), so a
+# block is temporary and the device is released after remediation.
 #
 # Usage
 # -----
-#   sudo ./src/enforcement/nftables_setup.sh install     # create table/sets/chains
-#   sudo ./src/enforcement/nftables_setup.sh uninstall    # tear everything down
-#   sudo ./src/enforcement/nftables_setup.sh status       # show current sets/rules
+#   sudo ./src/enforcement/nftables_setup.sh install    # create table, sets, chain
+#   sudo ./src/enforcement/nftables_setup.sh uninstall  # remove everything
+#   sudo ./src/enforcement/nftables_setup.sh status     # show sets and counters
+#   ./src/enforcement/nftables_setup.sh print           # print the ruleset only
 #
-# Requires: nftables >= 0.9 (set timeouts), root privileges.
+# Environment overrides:
+#   BLOCK_TIMEOUT       (default 5m)   lifetime of a blocked_in entry
+#   QUARANTINE_TIMEOUT  (default 10m)  lifetime of a quarantined entry
+#
+# Requires: nftables >= 0.9 (bridge family, set timeouts), root privileges.
 
 set -euo pipefail
 
-TABLE_NAME="bidirectional_gw"
+TABLE_FAMILY="bridge"
+TABLE_NAME="nids_filter"
 BLOCK_TIMEOUT="${BLOCK_TIMEOUT:-5m}"
+QUARANTINE_TIMEOUT="${QUARANTINE_TIMEOUT:-10m}"
 
 require_root() {
     if [[ "${EUID}" -ne 0 ]]; then
-        echo "[ERROR] This script must be run as root (try: sudo $0 $*)" >&2
+        echo "[ERROR] This script must be run as root (try: sudo $0 ${1:-})" >&2
         exit 1
     fi
 }
 
 require_nft() {
     if ! command -v nft >/dev/null 2>&1; then
-        echo "[ERROR] nft (nftables) not found. Install it first (e.g. apt install nftables)." >&2
+        echo "[ERROR] nft (nftables) not found. Install it first (e.g. sudo apt install nftables)." >&2
         exit 1
     fi
 }
 
+ruleset() {
+    cat <<EOF
+table ${TABLE_FAMILY} ${TABLE_NAME} {
+    # Inbound: attacker source IPs (Algorithm 1, line 5).
+    set blocked_in {
+        type ipv4_addr
+        flags timeout
+        timeout ${BLOCK_TIMEOUT}
+    }
+
+    # Outbound: compromised protected devices (Algorithm 1, line 7).
+    set quarantined {
+        type ipv4_addr
+        flags timeout
+        timeout ${QUARANTINE_TIMEOUT}
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+
+        # Inbound block: drop everything sent by a detected attacker.
+        ip saddr @blocked_in counter drop
+
+        # Dynamic quarantine: drop everything sent by a compromised device.
+        ip saddr @quarantined counter drop
+    }
+}
+EOF
+}
+
 install_table() {
-    echo "[*] Creating nftables table '${TABLE_NAME}' ..."
-
-    nft add table inet "${TABLE_NAME}"
-
-    echo "[*] Creating dynamic blocklist sets (timeout=${BLOCK_TIMEOUT}) ..."
-
-    nft add set inet "${TABLE_NAME}" blocked_inbound \
-        '{ type ipv4_addr; flags timeout; timeout '"${BLOCK_TIMEOUT}"'; }'
-
-    nft add set inet "${TABLE_NAME}" blocked_outbound \
-        '{ type ipv4_addr; flags timeout; timeout '"${BLOCK_TIMEOUT}"'; }'
-
-    echo "[*] Creating filter chains ..."
-
-    # Inbound chain: drop traffic from any source IP currently in
-    # blocked_inbound. Hooked at the forward chain (the gateway is a
-    # bridge/forwarding device, not the final destination -- see
-    # bridge_setup.sh).
-    nft add chain inet "${TABLE_NAME}" inbound_filter \
-        '{ type filter hook forward priority 0 ; }'
-
-    nft add rule inet "${TABLE_NAME}" inbound_filter \
-        ip saddr @blocked_inbound counter drop
-
-    # Outbound chain: drop traffic to any destination IP currently in
-    # blocked_outbound.
-    nft add chain inet "${TABLE_NAME}" outbound_filter \
-        '{ type filter hook forward priority 0 ; }'
-
-    nft add rule inet "${TABLE_NAME}" outbound_filter \
-        ip daddr @blocked_outbound counter drop
-
-    echo "[OK] nftables enforcement table '${TABLE_NAME}' installed."
-    echo "     Add/remove blocked IPs at runtime with, e.g.:"
-    echo "       nft add element inet ${TABLE_NAME} blocked_inbound  { <src_ip> }"
-    echo "       nft add element inet ${TABLE_NAME} blocked_outbound { <dst_ip> }"
+    echo "[*] Installing nftables table '${TABLE_FAMILY} ${TABLE_NAME}' ..."
+    # Recreate from scratch so repeated installs are idempotent.
+    nft delete table "${TABLE_FAMILY}" "${TABLE_NAME}" 2>/dev/null || true
+    # Loading the whole ruleset from one file is atomic.
+    ruleset | nft -f -
+    echo "[OK] Installed. blocked_in timeout=${BLOCK_TIMEOUT}, quarantined timeout=${QUARANTINE_TIMEOUT}"
+    echo "     Runtime examples:"
+    echo "       nft add element ${TABLE_FAMILY} ${TABLE_NAME} blocked_in  { <attacker_ip> }"
+    echo "       nft add element ${TABLE_FAMILY} ${TABLE_NAME} quarantined { <device_ip> }"
 }
 
 uninstall_table() {
-    echo "[*] Removing nftables table '${TABLE_NAME}' (if present) ..."
-    nft delete table inet "${TABLE_NAME}" 2>/dev/null || true
+    echo "[*] Removing nftables table '${TABLE_FAMILY} ${TABLE_NAME}' (if present) ..."
+    nft delete table "${TABLE_FAMILY}" "${TABLE_NAME}" 2>/dev/null || true
     echo "[OK] Removed."
 }
 
 show_status() {
-    echo "[*] Current ruleset for table '${TABLE_NAME}':"
-    nft list table inet "${TABLE_NAME}" 2>/dev/null || \
-        echo "    (table '${TABLE_NAME}' does not exist -- run 'install' first)"
+    nft list table "${TABLE_FAMILY}" "${TABLE_NAME}" 2>/dev/null || \
+        echo "    (table '${TABLE_FAMILY} ${TABLE_NAME}' does not exist -- run 'install' first)"
 }
 
 main() {
-    require_nft
-
     case "${1:-}" in
         install)
-            require_root
+            require_nft
+            require_root install
             install_table
             ;;
         uninstall)
-            require_root
+            require_nft
+            require_root uninstall
             uninstall_table
             ;;
         status)
+            require_nft
             show_status
             ;;
+        print)
+            ruleset
+            ;;
         *)
-            echo "Usage: $0 {install|uninstall|status}" >&2
+            echo "Usage: $0 {install|uninstall|status|print}" >&2
             exit 1
             ;;
     esac
